@@ -6,7 +6,7 @@ Living build plan for converting educational YouTube videos into categorized, ca
 
 | Cycle | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| Cycle 1 | Phase 1: Video Ingestion Pipeline | not started | YouTube URL -> metadata, transcript, keyframes + local fixture fallback |
+| Cycle 1 | Phase 1: Video Ingestion Pipeline | in progress | YouTube URL -> metadata, transcript, keyframes + local fixture fallback |
 | Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | not started | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, `references/` |
 | Cycle 1 | Phase 3: Blind Sandbox Verification | not started | Fresh verifier reading only `SKILL.md`, isolated temp sandbox, `verified`/`partial`/`unverified` badges |
 | Cycle 1 | Phase 4: Canonical Skill Merging | not started | Merge new videos into existing canonical category skills without duplicates |
