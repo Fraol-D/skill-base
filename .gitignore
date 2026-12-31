@@ -6,3 +6,4 @@ dist/
 build/
 .venv/
 .smoke_tmp/
+.live_smoke/

@@ -52,6 +52,8 @@ class IngestedVideo:
     keyframes: list[Keyframe] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     video_path: str | None = None
+    kept_video_path: str | None = None
+    temp_video_deleted: bool = False
 
 
 @dataclass

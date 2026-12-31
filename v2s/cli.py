@@ -59,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run blind sandbox verification immediately after generating/updating SKILL.md",
     )
+    p_ingest.add_argument(
+        "--keep-video",
+        action="store_true",
+        help="Keep the downloaded YouTube video file instead of deleting it automatically after ingestion",
+    )
 
     # verify
     p_verify = sub.add_parser(
@@ -105,7 +110,9 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         transcript_file=args.transcript_file,
         title=args.title,
         published_at=args.published_at,
-        keyframes_dir=keyframes_dir if args.local_video else None,
+        keyframes_dir=keyframes_dir,
+        keep_video=args.keep_video,
+        video_download_dir=(skill_dir / "videos") if args.keep_video else None,
     )
 
     extractor = get_extractor()
@@ -132,6 +139,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     if ingested.keyframes:
         ts_preview = ", ".join(format_timestamp(k.timestamp_sec) for k in ingested.keyframes[:5])
         print(f"Keyframe timestamps: {ts_preview}")
+    if ingested.kept_video_path:
+        print(f"Kept downloaded video: {ingested.kept_video_path}")
+    elif ingested.temp_video_deleted:
+        print("Temporary downloaded video: deleted automatically")
     for w in ingested.warnings:
         print(f"  [warn] {w}", file=sys.stderr)
 

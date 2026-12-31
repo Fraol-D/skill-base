@@ -11,17 +11,19 @@ Supports:
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from v2s.models import IngestedVideo, Keyframe, TranscriptSegment, VideoMetadata
 from v2s.utils import parse_timestamp, slugify, utc_now_iso
@@ -128,15 +130,127 @@ def _extract_balanced_json(text: str, marker: str) -> dict[str, Any] | None:
     return None
 
 
+_VIDEO_EXTENSIONS = (".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi")
+_SUBTITLE_EXTENSIONS = (".json3", ".vtt", ".srt", ".srv3", ".xml", ".json")
+
+
+def resolve_yt_dlp_command(
+    yt_dlp_bin: str | Sequence[str] | None = None,
+) -> list[str] | None:
+    """Resolve a runnable yt-dlp command prefix.
+
+    Resolution order when `yt_dlp_bin` is None:
+    1. `yt-dlp` executable on PATH
+    2. `[sys.executable, "-m", "yt_dlp"]` if the `yt_dlp` module is importable
+    3. `["py", "-3.13", "-m", "yt_dlp"]` if the Windows Python launcher can run it
+
+    Passing an explicit empty string `""` (or empty sequence) disables yt-dlp.
+    """
+    if yt_dlp_bin is not None:
+        if isinstance(yt_dlp_bin, str):
+            cleaned = yt_dlp_bin.strip()
+            return [cleaned] if cleaned else None
+        cmd = [str(part).strip() for part in yt_dlp_bin if str(part).strip()]
+        return cmd or None
+
+    on_path = shutil.which("yt-dlp")
+    if on_path:
+        return [on_path]
+
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+
+    if shutil.which("py"):
+        try:
+            probe = subprocess.run(
+                ["py", "-3.13", "-m", "yt_dlp", "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+            if probe.returncode == 0:
+                return ["py", "-3.13", "-m", "yt_dlp"]
+        except Exception:
+            pass
+
+    return None
+
+
+def _pick_english_lang(tracks_map: dict[str, Any]) -> str | None:
+    """Pick the best English language key from a yt-dlp subtitles/automatic_captions dict."""
+    keys = [str(k) for k in tracks_map.keys() if str(k).lower() != "live_chat"]
+    if not keys:
+        return None
+    lower_to_orig = {k.lower(): k for k in keys}
+    for preferred in ("en", "en-orig", "en-us", "en-gb"):
+        if preferred in lower_to_orig:
+            return lower_to_orig[preferred]
+    for k in sorted(keys):
+        low = k.lower()
+        if low.startswith("en-") or low.startswith("en_"):
+            return k
+    return None
+
+
+def _select_yt_dlp_subtitle_target(info: dict[str, Any]) -> tuple[bool, str, bool] | None:
+    """Select (is_auto, lang_code, is_english) from yt-dlp info JSON.
+
+    Prefers manual English captions, then automatic English captions, then any
+    available manual/automatic track.
+    """
+    manual = info.get("subtitles") if isinstance(info.get("subtitles"), dict) else {}
+    auto = (
+        info.get("automatic_captions")
+        if isinstance(info.get("automatic_captions"), dict)
+        else {}
+    )
+
+    en_manual = _pick_english_lang(manual)
+    if en_manual:
+        return False, en_manual, True
+
+    en_auto = _pick_english_lang(auto)
+    if en_auto:
+        return True, en_auto, True
+
+    for is_auto, mapping in ((False, manual), (True, auto)):
+        for k in sorted(str(key) for key in mapping.keys()):
+            if k.lower() != "live_chat":
+                return is_auto, k, False
+
+    return None
+
+
+def _find_downloaded_subtitle(sub_dir: Path, video_id: str) -> Path | None:
+    candidates = [
+        p
+        for p in sorted(sub_dir.glob(f"{video_id}*"))
+        if p.is_file() and p.suffix.lower() in _SUBTITLE_EXTENSIONS
+    ]
+    if not candidates:
+        candidates = [
+            p
+            for p in sorted(sub_dir.iterdir())
+            if p.is_file() and p.suffix.lower() in _SUBTITLE_EXTENSIONS
+        ]
+    if not candidates:
+        return None
+    rank = {ext: idx for idx, ext in enumerate(_SUBTITLE_EXTENSIONS)}
+    candidates.sort(key=lambda p: (rank.get(p.suffix.lower(), 99), p.name))
+    return candidates[0]
+
+
 def fetch_youtube_metadata_and_captions(
     video_id: str,
-    timeout: float = 15.0,
-    yt_dlp_bin: str | None = None,
+    timeout: float = 30.0,
+    yt_dlp_bin: str | Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], list[TranscriptSegment], list[str]]:
     """Fetch metadata and transcript for a YouTube video ID.
 
     Strategy:
-    1. If `yt-dlp` is available, try `yt-dlp --dump-single-json --skip-download`.
+    1. If `yt-dlp` is available (on PATH, `sys.executable -m yt_dlp`, or `py -3.13 -m yt_dlp`),
+       fetch metadata via `--dump-single-json --skip-download` and download preferred English
+       captions (manual first, then auto, then clean fallback).
     2. Pure-Python fallback: YouTube oEmbed + watch page `ytInitialPlayerResponse` + timedtext captions.
     3. Degrade gracefully with diagnostic warnings if offline or captions unavailable.
     """
@@ -145,17 +259,25 @@ def fetch_youtube_metadata_and_captions(
     segments: list[TranscriptSegment] = []
     url = canonical_youtube_url(video_id)
 
-    resolved_yt_dlp = yt_dlp_bin if yt_dlp_bin is not None else shutil.which("yt-dlp")
+    yt_dlp_cmd = resolve_yt_dlp_command(yt_dlp_bin)
 
     # 1. Try yt-dlp if available
-    if resolved_yt_dlp:
+    if yt_dlp_cmd:
         try:
             proc = subprocess.run(
-                [resolved_yt_dlp, "--dump-single-json", "--skip-download", "--no-warnings", url],
+                [
+                    *yt_dlp_cmd,
+                    "--dump-single-json",
+                    "--skip-download",
+                    "--no-playlist",
+                    "--no-warnings",
+                    url,
+                ],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
             )
+            info: dict[str, Any] = {}
             if proc.returncode == 0 and proc.stdout.strip():
                 info = json.loads(proc.stdout)
                 upload_date = str(info.get("upload_date") or "")
@@ -167,36 +289,70 @@ def fetch_youtube_metadata_and_captions(
                     "published_at": upload_date,
                     "duration_sec": info.get("duration"),
                 }
-                # Try downloading subtitles via yt-dlp into a temp dir
-                with tempfile.TemporaryDirectory(prefix="v2s-subs-") as sub_dir:
-                    sub_proc = subprocess.run(
+            else:
+                err_tail = (proc.stderr or "").strip().splitlines()
+                detail = err_tail[-1][:160] if err_tail else f"exit {proc.returncode}"
+                warnings.append(
+                    f"yt-dlp metadata fetch failed ({detail}); trying pure-Python fallback."
+                )
+
+            # Download captions via yt-dlp into an isolated temp directory
+            sub_target = _select_yt_dlp_subtitle_target(info) if info else None
+            with tempfile.TemporaryDirectory(prefix="v2s-subs-") as sub_dir:
+                sub_dir_path = Path(sub_dir)
+                sub_cmd = [
+                    *yt_dlp_cmd,
+                    "--skip-download",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--sub-format",
+                    "json3/vtt/srt/srv3/best",
+                    "-o",
+                    str(sub_dir_path / "%(id)s.%(ext)s"),
+                ]
+                if sub_target is not None:
+                    is_auto, lang_code, is_english = sub_target
+                    if not is_english:
+                        warnings.append(
+                            f"English captions unavailable; falling back to '{lang_code}' captions."
+                        )
+                    sub_cmd.append("--write-auto-subs" if is_auto else "--write-subs")
+                    sub_cmd.extend(["--sub-langs", lang_code])
+                else:
+                    sub_cmd.extend(
                         [
-                            resolved_yt_dlp,
-                            "--skip-download",
                             "--write-subs",
                             "--write-auto-subs",
                             "--sub-langs",
-                            "en.*,en",
-                            "--sub-format",
-                            "vtt/srv3/json3",
-                            "-o",
-                            str(Path(sub_dir) / "%(id)s.%(ext)s"),
-                            url,
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout,
+                            "en,en-orig,en-US,en-GB,-live_chat",
+                        ]
                     )
-                    if sub_proc.returncode == 0:
-                        for sub_file in sorted(Path(sub_dir).glob(f"{video_id}*")):
-                            if sub_file.suffix.lower() in {".vtt", ".srt", ".json3", ".json"}:
-                                segments = parse_transcript_file(sub_file)
-                                if segments:
-                                    break
+                sub_cmd.append(url)
+
+                sub_proc = subprocess.run(
+                    sub_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                sub_file = _find_downloaded_subtitle(sub_dir_path, video_id)
+                if sub_file is not None:
+                    segments = parse_transcript_file(sub_file)
+                elif sub_proc.returncode != 0:
+                    err_tail = (sub_proc.stderr or "").strip().splitlines()
+                    detail = err_tail[-1][:160] if err_tail else f"exit {sub_proc.returncode}"
+                    warnings.append(f"yt-dlp subtitle fetch failed ({detail}).")
+                else:
+                    warnings.append("No YouTube captions downloaded via yt-dlp.")
         except Exception as exc:
-            warnings.append(f"yt-dlp metadata/subtitle fetch failed ({exc}); trying pure-Python fallback.")
+            warnings.append(
+                f"yt-dlp metadata/subtitle fetch failed ({exc}); trying pure-Python fallback."
+            )
     else:
-        warnings.append("yt-dlp not found on PATH; using pure-Python YouTube metadata/caption fallback.")
+        warnings.append(
+            "yt-dlp not available (checked PATH, sys.executable -m yt_dlp, py -3.13 -m yt_dlp); "
+            "using pure-Python YouTube metadata/caption fallback."
+        )
 
     # 2. Pure-Python fallback: oEmbed + watch page
     if not meta.get("title"):
@@ -322,7 +478,7 @@ def parse_transcript_file(path: str | Path) -> list[TranscriptSegment]:
         return parse_transcript_vtt_or_srt(content)
     if suffix == ".srt":
         return parse_transcript_vtt_or_srt(content)
-    if suffix == ".xml":
+    if suffix in {".xml", ".srv3"}:
         return parse_transcript_xml(content)
 
     # Auto-detect by content
@@ -412,6 +568,7 @@ def parse_transcript_xml(content: str) -> list[TranscriptSegment]:
 def parse_transcript_vtt_or_srt(content: str) -> list[TranscriptSegment]:
     segments: list[TranscriptSegment] = []
     lines = content.splitlines()
+    prev_last_line = ""
     i = 0
     while i < len(lines):
         line = lines[i].strip()
@@ -429,7 +586,14 @@ def parse_transcript_vtt_or_srt(content: str) -> list[TranscriptSegment]:
             if cleaned:
                 text_lines.append(html.unescape(cleaned))
             i += 1
-        text = re.sub(r"\s+", " ", " ".join(text_lines)).strip()
+        # Deduplicate rolling YouTube auto-caption lines where line 0 repeats the previous cue's tail
+        if len(text_lines) >= 2 and prev_last_line and text_lines[0] == prev_last_line:
+            effective_lines = text_lines[1:]
+        else:
+            effective_lines = text_lines
+        if text_lines:
+            prev_last_line = text_lines[-1]
+        text = re.sub(r"\s+", " ", " ".join(effective_lines)).strip()
         if text:
             # Avoid duplicate consecutive auto-caption lines
             if not segments or segments[-1].text != text:
@@ -553,6 +717,81 @@ def extract_keyframes(
 
 
 # ---------------------------------------------------------------------------
+# YouTube Video Download via yt-dlp (for ffmpeg keyframe extraction)
+# ---------------------------------------------------------------------------
+
+
+def _find_downloaded_video(output_dir: Path, video_id: str) -> Path | None:
+    if not output_dir.exists():
+        return None
+    candidates = [
+        p
+        for p in sorted(output_dir.glob(f"{video_id}.*"))
+        if p.is_file() and p.suffix.lower() in _VIDEO_EXTENSIONS
+    ]
+    if not candidates:
+        candidates = [
+            p
+            for p in sorted(output_dir.iterdir())
+            if p.is_file() and p.suffix.lower() in _VIDEO_EXTENSIONS
+        ]
+    if not candidates:
+        return None
+    rank = {ext: idx for idx, ext in enumerate(_VIDEO_EXTENSIONS)}
+    candidates.sort(key=lambda p: (rank.get(p.suffix.lower(), 99), p.name))
+    return candidates[0]
+
+
+def download_youtube_video(
+    video_id: str,
+    output_dir: str | Path,
+    *,
+    yt_dlp_bin: str | Sequence[str] | None = None,
+    timeout: float = 180.0,
+) -> tuple[Path | None, list[str]]:
+    """Download a YouTube video using yt-dlp into `output_dir` for keyframe extraction."""
+    warnings: list[str] = []
+    yt_dlp_cmd = resolve_yt_dlp_command(yt_dlp_bin)
+    if not yt_dlp_cmd:
+        warnings.append(
+            "yt-dlp not available; skipping YouTube video download and keyframe extraction."
+        )
+        return None, warnings
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    url = canonical_youtube_url(video_id)
+    cmd = [
+        *yt_dlp_cmd,
+        "--no-playlist",
+        "--no-warnings",
+        "-f",
+        "b[height<=480][ext=mp4]/b[height<=720][ext=mp4]/bv*[height<=480][ext=mp4]/b[height<=720]/bv*[height<=720]/b/best",
+        "-o",
+        str(out_dir / "%(id)s.%(ext)s"),
+        url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:
+        warnings.append(
+            f"yt-dlp video download failed ({exc}); continuing without keyframes."
+        )
+        return None, warnings
+
+    downloaded = _find_downloaded_video(out_dir, video_id)
+    if proc.returncode != 0 or downloaded is None:
+        err_tail = (proc.stderr or "").strip().splitlines()
+        detail = err_tail[-1][:160] if err_tail else f"exit {proc.returncode}"
+        warnings.append(
+            f"yt-dlp video download failed ({detail}); continuing without keyframes."
+        )
+        return None, warnings
+
+    return downloaded, warnings
+
+
+# ---------------------------------------------------------------------------
 # Main Ingestion Orchestrator
 # ---------------------------------------------------------------------------
 
@@ -566,10 +805,19 @@ def ingest_video(
     published_at: str | None = None,
     keyframes_dir: str | Path | None = None,
     ffmpeg_bin: str | None = None,
-    yt_dlp_bin: str | None = None,
-    network_timeout: float = 15.0,
+    yt_dlp_bin: str | Sequence[str] | None = None,
+    network_timeout: float = 30.0,
+    download_timeout: float = 180.0,
+    keep_video: bool = False,
+    video_download_dir: str | Path | None = None,
 ) -> IngestedVideo:
-    """Ingest a YouTube URL/ID or local video/transcript fixture into an IngestedVideo."""
+    """Ingest a YouTube URL/ID or local video/transcript fixture into an IngestedVideo.
+
+    When `source` is a YouTube URL/ID and no `--local-video` is supplied, downloads the video
+    via `yt-dlp` for `ffmpeg` keyframe extraction and deletes the temporary downloaded video
+    automatically in a `try`/`finally` block unless `keep_video=True`. User-supplied local
+    videos are never deleted.
+    """
     warnings: list[str] = []
     video_id, is_yt = extract_video_id(source)
     url = canonical_youtube_url(video_id) if is_yt else str(source)
@@ -601,40 +849,93 @@ def ingest_video(
         if need_remote_transcript and rsegs:
             transcript = rsegs
 
-    # 3. Resolve video file for keyframe extraction
+    # 3. Resolve video file (user-supplied local file OR downloaded via yt-dlp) & extract keyframes
     resolved_video: Path | None = None
-    if local_video is not None:
-        candidate = Path(local_video)
-        if candidate.exists():
-            resolved_video = candidate
-        else:
-            warnings.append(f"Local video file not found: {candidate}")
-    elif not is_yt and Path(source).is_file():
-        resolved_video = Path(source)
-    elif is_yt:
-        warnings.append(
-            "No --local-video provided for YouTube source; skipping video download/keyframes."
-        )
-
-    # 4. Extract keyframes if video file is available
+    downloaded_video_path: Path | None = None
+    downloaded_temp_dir: Path | None = None
+    temp_video_deleted = False
     keyframes: list[Keyframe] = []
-    if resolved_video is not None:
-        kf_out = (
-            Path(keyframes_dir)
-            if keyframes_dir is not None
-            else Path(tempfile.mkdtemp(prefix=f"v2s-kf-{video_id}-"))
-        )
-        keyframes, kf_warns = extract_keyframes(
-            resolved_video,
-            kf_out,
-            ffmpeg_bin=ffmpeg_bin,
-        )
-        warnings.extend(kf_warns)
+
+    try:
+        if local_video is not None:
+            candidate = Path(local_video)
+            if candidate.exists():
+                resolved_video = candidate
+            else:
+                warnings.append(f"Local video file not found: {candidate}")
+        elif not is_yt and Path(source).is_file():
+            resolved_video = Path(source)
+        elif is_yt:
+            if resolve_yt_dlp_command(yt_dlp_bin) is None:
+                warnings.append(
+                    "yt-dlp not available; skipping YouTube video download and keyframe extraction."
+                )
+            else:
+                if keep_video:
+                    dl_dir = (
+                        Path(video_download_dir)
+                        if video_download_dir is not None
+                        else Path(tempfile.mkdtemp(prefix=f"v2s-video-{video_id}-"))
+                    )
+                else:
+                    downloaded_temp_dir = Path(tempfile.mkdtemp(prefix=f"v2s-dl-{video_id}-"))
+                    dl_dir = downloaded_temp_dir
+
+                dl_path, dl_warns = download_youtube_video(
+                    video_id,
+                    dl_dir,
+                    yt_dlp_bin=yt_dlp_bin,
+                    timeout=download_timeout,
+                )
+                warnings.extend(dl_warns)
+                if dl_path is not None:
+                    downloaded_video_path = dl_path
+                    resolved_video = dl_path
+
+        # 4. Extract keyframes if video file is available
+        if resolved_video is not None:
+            kf_out = (
+                Path(keyframes_dir)
+                if keyframes_dir is not None
+                else Path(tempfile.mkdtemp(prefix=f"v2s-kf-{video_id}-"))
+            )
+            keyframes, kf_warns = extract_keyframes(
+                resolved_video,
+                kf_out,
+                ffmpeg_bin=ffmpeg_bin,
+            )
+            warnings.extend(kf_warns)
+    finally:
+        # Automatically clean up ONLY videos downloaded by this tool, unless keep_video=True
+        if not keep_video:
+            if downloaded_video_path is not None:
+                try:
+                    downloaded_video_path.unlink(missing_ok=True)
+                    temp_video_deleted = True
+                except OSError:
+                    pass
+            if downloaded_temp_dir is not None and downloaded_temp_dir.exists():
+                shutil.rmtree(downloaded_temp_dir, ignore_errors=True)
+                if downloaded_video_path is not None:
+                    temp_video_deleted = True
+
+    kept_video_path: str | None = None
+    final_video_path: str | None = None
+    if downloaded_video_path is not None:
+        if keep_video:
+            kept_video_path = str(downloaded_video_path)
+            final_video_path = str(downloaded_video_path)
+    elif resolved_video is not None:
+        final_video_path = str(resolved_video)
 
     final_title = (
         title
         or fetched_meta.get("title")
-        or (resolved_video.stem.replace("_", " ").replace("-", " ").title() if resolved_video else "")
+        or (
+            resolved_video.stem.replace("_", " ").replace("-", " ").title()
+            if resolved_video and downloaded_video_path is None
+            else ""
+        )
         or f"Video {video_id}"
     )
     final_date = published_at or fetched_meta.get("published_at") or ""
@@ -654,5 +955,7 @@ def ingest_video(
         transcript=transcript,
         keyframes=keyframes,
         warnings=warnings,
-        video_path=str(resolved_video) if resolved_video else None,
+        video_path=final_video_path,
+        kept_video_path=kept_video_path,
+        temp_video_deleted=temp_video_deleted,
     )
