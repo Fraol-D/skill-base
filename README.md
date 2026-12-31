@@ -16,16 +16,16 @@ Zero third-party Python runtime dependencies (Python 3.13 stdlib-first); all mod
 | --- | --- |
 | `skill_base/__main__.py`, `skill_base/cli.py` | CLI entrypoint implementing `ingest`, `verify`, `list`, `serve`, `package`, and `mcp` |
 | `skill_base/ingestion.py` | **Phase 1**: YouTube URL/ID parsing, `yt-dlp` metadata/captions/video download with automatic temp video cleanup (`--keep-video` opt-in), pure-Python oEmbed/watch-page fallback, JSON/VTT/SRT/txt local transcripts, and `ffmpeg` keyframe extraction |
-| `skill_base/extractor.py` | **Phase 2**: Deterministic zero-key `LocalStructuredExtractor` plus optional env-configured `LLMExtractor` (OpenAI-compatible & Gemini) |
+| `skill_base/extractor.py` | **Phase 2**: Deterministic zero-key `LocalStructuredExtractor` plus multimodal `LLMExtractor` (Gemini `inline_data` & OpenAI-compatible `image_url`, evenly sampling up to 12 keyframes, story-format + on-screen command prompt, per-request BYOK overrides, and graceful local fallback) |
 | `skill_base/skill_io.py` | **Phase 2**: `agentskills.io` `SKILL.md` YAML frontmatter serializer/parser and `references/` (`commands.md`, `keyframes.md`, `transcript-notes.md`) writer |
 | `skill_base/verifier.py` | **Phase 3**: Blind sandbox verifier reading **only** `SKILL.md`, safety guard for shell commands, isolated temp execution, and `verified`/`partial`/`unverified` badge write-back |
 | `skill_base/merger.py` | **Phase 4**: Canonical category skill merging (`merge_skill_documents`) that deduplicates identical/overlapping steps while preserving all `[source: <video_id>@MM:SS]` provenance |
 | `skill_base/guardrails.py` | All 4 MVP public quality-filtering guardrails: private-by-default & verification-first ranking, deterministic YMYL (medical/legal/financial) guardrail, pre-publish quality & duplicate gate, and moderation report payload validation |
 | `skill_base/library.py` | Shared library browser, search, visibility + pre-publish enforcement (`private`/`public`/`group`), local moderation report logging, path-safe reference reader, and ingest orchestration |
-| `skill_base/server.py`, `skill_base/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`, `vercel.json`) with `/healthz`, configurable CORS, Public Discovery ranking, `Curator Verified` badges, YMYL non-advice banners, and Report/Flag modal |
+| `skill_base/server.py`, `skill_base/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`, `vercel.json`) with `/healthz`, configurable CORS, per-request BYOK headers (`X-LLM-API-Key`, `X-LLM-Provider`, `X-LLM-Model`, `X-LLM-Base-Url`) + browser-only `localStorage` BYOK Settings modal, Public Discovery ranking, `Curator Verified` badges, YMYL non-advice banners, and Report/Flag modal |
 | `Dockerfile`, `.dockerignore` | Render-ready Docker image bundling Python 3.13, `yt-dlp`, and `ffmpeg` for hosted API execution |
 | `skill_base/packager.py` | One-command GitHub packaging fallback (folder or `.zip` bundle with `SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, `skill-package.json`) |
-| `skill_base/mcp_server.py` | Lightweight stdlib JSON-RPC 2.0 MCP server over stdio (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference`) |
+| `skill_base/mcp_server.py` | Lightweight stdlib JSON-RPC 2.0 MCP server over stdio (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference`, `extract_video_bundle`, `save_canonical_skill` with strict path-traversal protection) |
 | `supabase/schema.sql`, `.env.example` | Complete idempotent Supabase free-tier schema (`profiles`, `skills` with `curator_verified` & `ymyl_flagged` + curator trigger/RLS guard, `groups`, `group_members`, `group_skills`, `skill_reports`) with strict Row-Level Security (RLS) |
 | `skill_base/models.py`, `skill_base/utils.py` | Shared dataclasses, category slugification, timestamp helpers, and provenance formatting |
 
@@ -39,6 +39,7 @@ python -m skill_base serve --host 127.0.0.1 --port 8765 --library skills
 
 Open `http://127.0.0.1:8765` to:
 - Paste a YouTube URL or drag-and-drop a local video / transcript file into a canonical category (with `--verify` and `--keep-video` toggles and live progress).
+- Optionally open **AI Extractor / BYOK Settings** (`Local Mode (Free)` pill in the header) to bring your own **Gemini (Free Tier — Recommended)**, **OpenAI**, or **Custom OpenAI-Compatible** API key for multimodal transcript + keyframe extraction. Keys are stored **only** in your browser's `localStorage`, sent per-request via `X-LLM-*` headers, and never logged or stored on the server.
 - Browse, search, and filter canonical skills (including **Public Discovery**, ranked `Curator Verified` → `verified` → `partial` → `unverified`) with distinct `[EXECUTE]`, `[HAND OFF]`, and `[DECIDE]` badges, clickable YouTube timestamp links (`&t=<seconds>s`), YMYL non-advice warning banners, and a **Report / Flag** button on public skills.
 - One-click **Copy SKILL.md**, **Download SKILL.md**, **Export Folder (.zip)**, and **Package for GitHub (.zip)**.
 
@@ -86,7 +87,13 @@ Start manually:
 python -m skill_base mcp --library skills
 ```
 
-Exposed MCP tools: `list_skills`, `search_skills`, `get_skill`, and `get_skill_reference` (strict path-traversal protection).
+Exposed MCP tools:
+- `list_skills` — list canonical skills (optionally filtered by category prefix).
+- `search_skills` — full-text search across names, categories, steps, commands, and sources.
+- `get_skill` — read a canonical `SKILL.md` and metadata by `skill_id`, `slug`, or `category`.
+- `get_skill_reference` — read a reference file inside `references/` (strict path-traversal protection).
+- `extract_video_bundle` — agent-delegated ingestion: downloads/extracts metadata, cleaned timestamped transcript, and up to `max_keyframes` (default `12`) sampled keyframe images + canonical `SKILL.md` authoring instructions (auto-cleans temp video unless `keep_video=true`) so Claude Code / Cursor / Codex can synthesize `SKILL.md` directly with zero extra LLM API key.
+- `save_canonical_skill` — safely writes an agent-authored `SKILL.md` into the library with strict category/slug/keyframe path-traversal protection and optional blind sandbox verification (`verified: true`).
 
 Ready-to-paste config for **Claude Code** (`.mcp.json`) or **Cursor** (`.cursor/mcp.json`):
 

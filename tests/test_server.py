@@ -659,6 +659,239 @@ class TestWebServerAPI(unittest.TestCase):
         )
         self.assertEqual(st_404, 404)
 
+    def test_cors_allows_byok_headers_on_options_and_normal_responses(self) -> None:
+        required_headers = (
+            "X-LLM-API-Key",
+            "X-LLM-Provider",
+            "X-LLM-Model",
+            "X-LLM-Base-Url",
+        )
+        st_opt, hdr_opt, _ = self._req(
+            "/api/ingest",
+            method="OPTIONS",
+            headers={"Origin": "https://skill-base.vercel.app"},
+        )
+        self.assertEqual(st_opt, 204)
+        allow_opt = hdr_opt.get("Access-Control-Allow-Headers", "")
+        for h in required_headers:
+            self.assertIn(h, allow_opt)
+
+        st_get, hdr_get, _ = self._req(
+            "/api/skills",
+            headers={"Origin": "https://skill-base.vercel.app"},
+        )
+        self.assertEqual(st_get, 200)
+        allow_get = hdr_get.get("Access-Control-Allow-Headers", "")
+        for h in required_headers:
+            self.assertIn(h, allow_get)
+
+    def test_byok_headers_per_request_isolation_security_and_response_metadata(self) -> None:
+        # Web UI exposes BYOK settings modal, privacy note, and header wiring
+        st_html, _, html_bytes = self._req("/")
+        self.assertEqual(st_html, 200)
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("AI Extractor / BYOK Settings", html_text)
+        self.assertIn("Local Mode (Free)", html_text)
+        self.assertIn("Gemini (Free Tier", html_text)
+        self.assertIn("Custom OpenAI-Compatible", html_text)
+        self.assertIn("localStorage", html_text)
+
+        st_js, _, js_bytes = self._req("/static/app.js")
+        self.assertEqual(st_js, 200)
+        js_text = js_bytes.decode("utf-8")
+        self.assertIn("X-LLM-API-Key", js_text)
+        self.assertIn("X-LLM-Provider", js_text)
+        self.assertIn("X-LLM-Model", js_text)
+        self.assertIn("X-LLM-Base-Url", js_text)
+
+        byok_secret = "AIzaSy-BYOK-SUPER-SECRET-TOKEN-12345"
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"SKILL_BASE_LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"}
+        }
+
+        class _FakeResp:
+            def __init__(self, data: dict) -> None:
+                self._raw = json.dumps(data).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+        captured_req: dict[str, object] = {}
+        real_urlopen = urllib.request.urlopen
+
+        def _fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return real_urlopen(req, timeout=timeout)
+            captured_req["url"] = url
+            captured_req["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return _FakeResp(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            [
+                                                {
+                                                    "tag": "EXECUTE",
+                                                    "summary": "Verify Python runtime via BYOK Gemini",
+                                                    "timestamp_sec": 10,
+                                                    "commands": ["python --version"],
+                                                }
+                                            ]
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            env_before = dict(os.environ)
+
+            # 1. Request WITH BYOK Gemini headers (and mocked extracted keyframes)
+            from skill_base.models import Keyframe
+
+            def _fake_extract_keyframes(video_path, output_dir, **kwargs):
+                out = Path(output_dir)
+                out.mkdir(parents=True, exist_ok=True)
+                kf1 = out / "scene_001.jpg"
+                kf2 = out / "scene_002.jpg"
+                kf1.write_bytes(b"\xff\xd8\xff\xe0KF1")
+                kf2.write_bytes(b"\xff\xd8\xff\xe0KF2")
+                return [
+                    Keyframe(timestamp_sec=5.0, path=str(kf1), frame_index=1, note="scene-change"),
+                    Keyframe(timestamp_sec=10.0, path=str(kf2), frame_index=2, note="scene-change"),
+                ], []
+
+            ctype, payload = _encode_multipart(
+                fields={
+                    "category": "ops/byok-gemini",
+                    "title": "BYOK Gemini Demo",
+                },
+                files={
+                    "video_file": (
+                        "demo.mp4",
+                        b"FAKE_MP4_BYTES",
+                        "video/mp4",
+                    ),
+                    "transcript_file": (
+                        "notes.txt",
+                        b"[00:10] Run `python --version` to verify.\n",
+                        "text/plain",
+                    ),
+                },
+            )
+            with (
+                mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+                mock.patch("skill_base.ingestion.extract_keyframes", side_effect=_fake_extract_keyframes),
+            ):
+                st, _, raw = self._req(
+                    "/api/ingest",
+                    method="POST",
+                    body=payload,
+                    headers={
+                        "Content-Type": ctype,
+                        "X-LLM-API-Key": byok_secret,
+                        "X-LLM-Provider": "gemini",
+                        "X-LLM-Model": "gemini-2.0-flash",
+                    },
+                )
+
+            self.assertEqual(st, 200)
+            resp_text = raw.decode("utf-8")
+            self.assertNotIn(byok_secret, resp_text)
+            body = json.loads(resp_text)
+            self.assertEqual(body["extractor_used"], "llm:gemini")
+            self.assertEqual(body["keyframes_attached"], 2)
+            self.assertEqual(captured_req["headers"]["x-goog-api-key"], byok_secret)
+
+            # Verify os.environ was NEVER mutated
+            self.assertEqual(dict(os.environ), env_before)
+
+            # Verify API key was NEVER written anywhere on disk in the library
+            for fpath in self.lib.rglob("*"):
+                if fpath.is_file():
+                    content = fpath.read_bytes()
+                    self.assertNotIn(byok_secret.encode("utf-8"), content)
+
+            # 2. Next request WITHOUT BYOK headers falls back to local mode (no bleed-over!)
+            ctype2, payload2 = _encode_multipart(
+                fields={
+                    "category": "ops/no-key-local",
+                    "title": "Local Mode Demo",
+                },
+                files={
+                    "transcript_file": (
+                        "local.txt",
+                        b"[00:05] Run `echo local-only` to check.\n",
+                        "text/plain",
+                    )
+                },
+            )
+            st2, _, raw2 = self._req(
+                "/api/ingest",
+                method="POST",
+                body=payload2,
+                headers={"Content-Type": ctype2},
+            )
+            self.assertEqual(st2, 200)
+            body2 = json.loads(raw2.decode("utf-8"))
+            self.assertEqual(body2["extractor_used"], "local")
+            self.assertEqual(body2["keyframes_attached"], 0)
+
+            # 3. BYOK request where upstream LLM fails -> falls back to local, never leaks secret
+            def _failing_urlopen(req, timeout=None):
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                if url.startswith(self.base_url):
+                    return real_urlopen(req, timeout=timeout)
+                raise RuntimeError(f"auth error for {byok_secret}")
+
+            ctype3, payload3 = _encode_multipart(
+                fields={
+                    "category": "ops/byok-fallback",
+                    "title": "BYOK Fallback Demo",
+                },
+                files={
+                    "transcript_file": (
+                        "fb.txt",
+                        b"[00:07] Run `echo fallback-ok` to check.\n",
+                        "text/plain",
+                    )
+                },
+            )
+            with mock.patch("urllib.request.urlopen", side_effect=_failing_urlopen):
+                st3, _, raw3 = self._req(
+                    "/api/ingest",
+                    method="POST",
+                    body=payload3,
+                    headers={
+                        "Content-Type": ctype3,
+                        "X-LLM-API-Key": byok_secret,
+                        "X-LLM-Provider": "openai",
+                        "X-LLM-Base-Url": "https://custom.example.com/v1",
+                    },
+                )
+            self.assertEqual(st3, 200)
+            raw3_text = raw3.decode("utf-8")
+            self.assertNotIn(byok_secret, raw3_text)
+            body3 = json.loads(raw3_text)
+            self.assertEqual(body3["extractor_used"], "local")
+            self.assertEqual(body3["keyframes_attached"], 0)
+            self.assertEqual(dict(os.environ), env_before)
+
 
 if __name__ == "__main__":
     unittest.main()

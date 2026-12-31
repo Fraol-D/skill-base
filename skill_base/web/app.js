@@ -22,6 +22,8 @@
     selectedFiles: [],
     sbSession: null,
     sbGroups: [],
+    byok: { provider: "gemini", apiKey: "", model: "", baseUrl: "" },
+    lastIngestMeta: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -52,6 +54,129 @@
       throw err;
     }
     return data;
+  }
+
+  // ---------------------------------------------------------------------------
+  // BYOK (Bring Your Own Key) Settings — stored ONLY in browser localStorage
+  // ---------------------------------------------------------------------------
+
+  const BYOK_STORAGE_KEY = "skill_base_byok_settings";
+
+  function loadByokSettings() {
+    try {
+      const raw = localStorage.getItem(BYOK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          const prov = ["gemini", "openai", "custom"].includes(parsed.provider) ? parsed.provider : "gemini";
+          state.byok = {
+            provider: prov,
+            apiKey: String(parsed.apiKey || "").trim(),
+            model: String(parsed.model || "").trim(),
+            baseUrl: String(parsed.baseUrl || "").trim(),
+          };
+          return;
+        }
+      }
+    } catch {
+      // Ignore corrupted localStorage
+    }
+    state.byok = { provider: "gemini", apiKey: "", model: "", baseUrl: "" };
+  }
+
+  function saveByokSettings(next) {
+    const prov = ["gemini", "openai", "custom"].includes(next.provider) ? next.provider : "gemini";
+    state.byok = {
+      provider: prov,
+      apiKey: String(next.apiKey || "").trim(),
+      model: String(next.model || "").trim(),
+      baseUrl: String(next.baseUrl || "").trim(),
+    };
+    if (state.byok.apiKey) {
+      localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(state.byok));
+    } else {
+      localStorage.removeItem(BYOK_STORAGE_KEY);
+    }
+    renderByokUI();
+  }
+
+  function clearByokSettings() {
+    state.byok = { provider: state.byok.provider || "gemini", apiKey: "", model: "", baseUrl: "" };
+    localStorage.removeItem(BYOK_STORAGE_KEY);
+    syncByokModalFields();
+    renderByokUI();
+  }
+
+  function getByokHeaders() {
+    const apiKey = (state.byok.apiKey || "").trim();
+    if (!apiKey) return {};
+    const provider = state.byok.provider === "custom" ? "openai" : (state.byok.provider || "gemini");
+    const headers = {
+      "X-LLM-API-Key": apiKey,
+      "X-LLM-Provider": provider,
+    };
+    if (state.byok.model) headers["X-LLM-Model"] = state.byok.model;
+    if (state.byok.baseUrl) headers["X-LLM-Base-Url"] = state.byok.baseUrl;
+    return headers;
+  }
+
+  function byokStatusLabel() {
+    if (!state.byok.apiKey) return "Local Mode (Free)";
+    if (state.byok.provider === "openai") return "BYOK: OpenAI";
+    if (state.byok.provider === "custom") return "BYOK: Custom";
+    return "BYOK: Gemini";
+  }
+
+  function updateByokPlaceholders(provider) {
+    const modelInput = $("byok-model");
+    const baseUrlInput = $("byok-base-url");
+    if (provider === "gemini") {
+      modelInput.placeholder = "Default: gemini-2.0-flash";
+      baseUrlInput.placeholder = "Optional (default: Gemini API)";
+    } else if (provider === "openai") {
+      modelInput.placeholder = "Default: gpt-4o-mini";
+      baseUrlInput.placeholder = "Optional (default: https://api.openai.com/v1)";
+    } else {
+      modelInput.placeholder = "e.g. llama-3.3-70b-versatile or qwen2.5-vl";
+      baseUrlInput.placeholder = "https://your-endpoint.example.com/v1";
+    }
+  }
+
+  function syncByokModalFields() {
+    $("byok-provider").value = state.byok.provider || "gemini";
+    $("byok-api-key").value = state.byok.apiKey || "";
+    $("byok-api-key").type = "password";
+    $("btn-byok-toggle-key").textContent = "Show";
+    $("byok-model").value = state.byok.model || "";
+    $("byok-base-url").value = state.byok.baseUrl || "";
+    updateByokPlaceholders(state.byok.provider || "gemini");
+  }
+
+  function renderByokUI() {
+    const pill = $("btn-byok-pill");
+    const pillLabel = $("byok-pill-label");
+    const statusBadge = $("byok-status-badge");
+    const label = byokStatusLabel();
+    const active = Boolean(state.byok.apiKey);
+
+    pillLabel.textContent = label;
+    pill.classList.toggle("mode-byok-active", active);
+    pill.classList.toggle("mode-byok-local", !active);
+
+    statusBadge.textContent = label;
+    statusBadge.className = `badge ${active ? "badge-public" : "badge-private"}`;
+  }
+
+  function openByokModal() {
+    syncByokModalFields();
+    renderByokUI();
+    $("byok-modal-backdrop").classList.remove("hidden");
+    $("byok-modal").classList.remove("hidden");
+  }
+
+  function closeByokModal() {
+    $("byok-modal-backdrop").classList.add("hidden");
+    $("byok-modal").classList.add("hidden");
   }
 
   // ---------------------------------------------------------------------------
@@ -540,6 +665,16 @@
     overallPill.className = `badge ${statusBadgeClass(overallStatus)}`;
     overallPill.textContent = overallStatus;
 
+    const extBadge = $("detail-extractor-badge");
+    if (state.lastIngestMeta && state.lastIngestMeta.slug === skill.slug) {
+      const kfCount = Number(state.lastIngestMeta.keyframes_attached || 0);
+      extBadge.textContent = `Extractor: ${state.lastIngestMeta.extractor_used} · ${kfCount} keyframes`;
+      extBadge.classList.remove("hidden");
+    } else {
+      extBadge.textContent = "";
+      extBadge.classList.add("hidden");
+    }
+
     $("detail-ymyl-badge").classList.toggle("hidden", !skill.ymyl_flagged);
     const ymylBanner = $("ymyl-warning-banner");
     if (skill.ymyl_flagged && skill.ymyl_warning_banner) {
@@ -633,8 +768,11 @@
     ev.preventDefault();
     const errEl = $("ingest-error");
     const warnEl = $("ingest-warnings");
+    const metaEl = $("ingest-result-meta");
     errEl.classList.add("hidden");
     warnEl.classList.add("hidden");
+    metaEl.classList.add("hidden");
+    metaEl.textContent = "";
 
     const category = $("ingest-category").value.trim();
     const ytUrl = $("ingest-url").value.trim();
@@ -673,7 +811,12 @@
     progText.textContent = "Submitting job...";
 
     try {
-      const job = await apiJson("/api/ingest?async=1", { method: "POST", body: form });
+      const byokHeaders = getByokHeaders();
+      const job = await apiJson("/api/ingest?async=1", {
+        method: "POST",
+        headers: byokHeaders,
+        body: form,
+      });
       const jobId = job.job_id;
 
       let finalJob = job;
@@ -692,6 +835,16 @@
       progText.textContent = finalJob.message || "Done!";
 
       const res = finalJob.result;
+      const extractorUsed = res?.extractor_used || "local";
+      const keyframesAttached = Number(res?.keyframes_attached || 0);
+      state.lastIngestMeta = {
+        slug: res?.skill?.slug || "",
+        extractor_used: extractorUsed,
+        keyframes_attached: keyframesAttached,
+      };
+      metaEl.textContent = `Extractor used: ${extractorUsed} · Keyframes attached: ${keyframesAttached}`;
+      metaEl.classList.remove("hidden");
+
       if (res?.warnings?.length) {
         warnEl.textContent = res.warnings.join(" | ");
         warnEl.classList.remove("hidden");
@@ -703,7 +856,9 @@
       $("ingest-title").value = "";
 
       await refreshSkillList(res.skill.slug);
-      showToast(res.merged ? `Merged into ${res.skill.name}` : `Created ${res.skill.name}`);
+      showToast(
+        `${res.merged ? "Merged into" : "Created"} ${res.skill.name} (${extractorUsed}, ${keyframesAttached} keyframes)`
+      );
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
@@ -768,6 +923,34 @@
     });
     $("btn-close-ingest").addEventListener("click", () => $("ingest-panel").classList.add("hidden"));
     $("btn-mode-pill").addEventListener("click", openDrawer);
+    $("btn-byok-pill").addEventListener("click", openByokModal);
+    $("btn-close-byok").addEventListener("click", closeByokModal);
+    $("btn-cancel-byok").addEventListener("click", closeByokModal);
+    $("byok-modal-backdrop").addEventListener("click", closeByokModal);
+    $("byok-provider").addEventListener("change", (ev) => {
+      updateByokPlaceholders(ev.target.value);
+    });
+    $("btn-byok-toggle-key").addEventListener("click", () => {
+      const input = $("byok-api-key");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      $("btn-byok-toggle-key").textContent = show ? "Hide" : "Show";
+    });
+    $("byok-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      saveByokSettings({
+        provider: $("byok-provider").value,
+        apiKey: $("byok-api-key").value,
+        model: $("byok-model").value,
+        baseUrl: $("byok-base-url").value,
+      });
+      closeByokModal();
+      showToast(state.byok.apiKey ? `Saved ${byokStatusLabel()} settings locally` : "Switched to Local Mode (Free)");
+    });
+    $("btn-byok-clear").addEventListener("click", () => {
+      clearByokSettings();
+      showToast("API key cleared — using Local Mode (Free)");
+    });
     $("btn-banner-setup").addEventListener("click", openDrawer);
     $("btn-banner-dismiss").addEventListener("click", () => {
       sessionStorage.setItem("skill_base_banner_dismissed", "1");
@@ -1049,6 +1232,8 @@
 
   async function init() {
     bindEvents();
+    loadByokSettings();
+    renderByokUI();
     loadSbSession();
     try {
       state.config = await apiJson("/api/config");

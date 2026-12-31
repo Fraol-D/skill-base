@@ -8,8 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from skill_base.library import ingest_into_library
+from skill_base.mcp_server import MCPServer
+from skill_base.models import Keyframe
 
 
 GIT_TRANSCRIPT = """\
@@ -147,7 +150,14 @@ class TestMCPServerStdio(unittest.TestCase):
         tool_names = [t["name"] for t in by_id[3]["result"]["tools"]]
         self.assertEqual(
             tool_names,
-            ["list_skills", "search_skills", "get_skill", "get_skill_reference"],
+            [
+                "list_skills",
+                "search_skills",
+                "get_skill",
+                "get_skill_reference",
+                "extract_video_bundle",
+                "save_canonical_skill",
+            ],
         )
 
         # 4. list_skills (all)
@@ -232,6 +242,270 @@ class TestMCPServerStdio(unittest.TestCase):
 
         # Missing required query param -> -32602
         self.assertEqual(by_id[100]["error"]["code"], -32602)
+
+    def test_extract_video_bundle_and_keyframe_sampling_and_temp_cleanup(self) -> None:
+        tr_file = self.tdir / "story_walkthrough.txt"
+        tr_file.write_text(
+            "[00:05] First I opened the terminal.\n"
+            "[00:18] Then I ran `python --version` to verify the runtime.\n"
+            "[00:42] Choose between venv vs uv depending on team tooling.\n",
+            encoding="utf-8",
+        )
+        # Create a fake local video file so extract_keyframes is invoked
+        fake_video = self.tdir / "demo_story.mp4"
+        fake_video.write_bytes(b"FAKE_MP4_DATA")
+
+        def _fake_extract_keyframes(video_path, output_dir, **kwargs):
+            out = Path(output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            frames: list[Keyframe] = []
+            for idx in range(16):
+                fp = out / f"scene_{idx:03d}.jpg"
+                fp.write_bytes(f"JPEG_{idx:03d}".encode("ascii"))
+                frames.append(
+                    Keyframe(
+                        timestamp_sec=float(idx * 4),
+                        path=str(fp),
+                        frame_index=idx + 1,
+                        note="scene-change",
+                    )
+                )
+            return frames, []
+
+        server = MCPServer(library_dir=self.lib)
+        with mock.patch("skill_base.ingestion.extract_keyframes", side_effect=_fake_extract_keyframes):
+            resp = server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 201,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "extract_video_bundle",
+                        "arguments": {
+                            "source": str(fake_video),
+                            "transcript_file": str(tr_file),
+                            "max_keyframes": 5,
+                            "keep_video": False,
+                        },
+                    },
+                }
+            )
+
+        assert resp is not None
+        self.assertFalse(resp["result"]["isError"])
+        bundle = json.loads(resp["result"]["content"][0]["text"])
+        self.assertEqual(bundle["metadata"]["source"], str(fake_video))
+        self.assertEqual(len(bundle["transcript"]), 3)
+        self.assertEqual(bundle["transcript"][1]["timestamp"], "00:18")
+        self.assertEqual(len(bundle["keyframes"]), 5)
+        for kf in bundle["keyframes"]:
+            self.assertTrue(Path(kf["path"]).is_file())
+        self.assertIn("save_canonical_skill", bundle["authoring_instructions"])
+        self.assertIn("[EXECUTE]", bundle["authoring_instructions"])
+        # User-supplied local video is never deleted
+        self.assertTrue(fake_video.is_file())
+
+        # Also verify downloaded YouTube temp video IS cleaned up when keep_video=False
+        downloaded_paths: list[Path] = []
+
+        def _fake_download_youtube(video_id, output_dir, **kwargs):
+            out = Path(output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            vid_file = out / f"{video_id}.mp4"
+            vid_file.write_bytes(b"TEMP_YT_VIDEO")
+            downloaded_paths.append(vid_file)
+            return vid_file, []
+
+        with (
+            mock.patch("skill_base.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
+            mock.patch("skill_base.ingestion.fetch_youtube_metadata_and_captions", return_value=({"title": "YT Story"}, [], [])),
+            mock.patch("skill_base.ingestion.download_youtube_video", side_effect=_fake_download_youtube),
+            mock.patch("skill_base.ingestion.extract_keyframes", side_effect=_fake_extract_keyframes),
+        ):
+            yt_resp = server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 202,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "extract_video_bundle",
+                        "arguments": {
+                            "source": "https://www.youtube.com/watch?v=hwP7WQkmECE",
+                            "transcript_file": str(tr_file),
+                            "keep_video": False,
+                        },
+                    },
+                }
+            )
+        assert yt_resp is not None
+        self.assertFalse(yt_resp["result"]["isError"])
+        yt_bundle = json.loads(yt_resp["result"]["content"][0]["text"])
+        self.assertTrue(yt_bundle["temp_video_deleted"])
+        self.assertIsNone(yt_bundle["kept_video_path"])
+        self.assertEqual(len(yt_bundle["keyframes"]), 12)  # capped to default 12
+        self.assertEqual(len(downloaded_paths), 1)
+        self.assertFalse(downloaded_paths[0].exists())
+
+    def test_save_canonical_skill_and_strict_path_traversal_rejection(self) -> None:
+        kf_img = self.tdir / "screen_01.jpg"
+        kf_img.write_bytes(b"\xff\xd8\xff\xe0VALID_JPG")
+
+        sample_md = """\
+---
+name: backend-python
+description: "Use when setting up Python environments."
+metadata:
+  category: backend/python
+  updated_at: "2026-12-31T12:00:00Z"
+  visibility: private
+---
+
+# backend-python
+
+Canonical skill authored directly by the agent.
+
+## Steps
+
+1. [EXECUTE] [status: unverified] [source: vidPy000001@00:10] Verify Python version
+   ```sh
+   python --version
+   ```
+2. [DECIDE] [status: unverified] [source: vidPy000001@00:40] Choose between venv and uv depending on project size
+"""
+
+        responses = self._run_mcp_session(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 301,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "backend/python",
+                            "title": "Python Setup Guide",
+                            "markdown": sample_md,
+                            "source": "https://www.youtube.com/watch?v=vidPy000001",
+                            "verified": True,
+                            "keyframe_paths": [str(kf_img)],
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 302,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_skill",
+                        "arguments": {"slug": "backend-python"},
+                    },
+                },
+                # Path traversal attempts via slug, category, and keyframe_paths
+                {
+                    "jsonrpc": "2.0",
+                    "id": 303,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "devops/evil",
+                            "slug": "../escaped-skill",
+                            "markdown": sample_md,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 304,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "../../outside",
+                            "markdown": sample_md,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 305,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "/etc/passwd",
+                            "markdown": sample_md,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 306,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "devops/ok",
+                            "slug": r"C:\Windows\evil",
+                            "markdown": sample_md,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 307,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "devops/ok",
+                            "markdown": sample_md,
+                            "keyframe_paths": [str(self.tdir / "secret.txt")],
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 308,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "save_canonical_skill",
+                        "arguments": {
+                            "category": "devops/ok",
+                            "markdown": sample_md,
+                            "keyframe_paths": ["../../secret.jpg"],
+                        },
+                    },
+                },
+            ]
+        )
+
+        by_id = {r["id"]: r for r in responses}
+
+        # Valid save succeeded, ran verification, and copied keyframe
+        save_res = by_id[301]["result"]
+        self.assertFalse(save_res["isError"])
+        saved = json.loads(save_res["content"][0]["text"])
+        self.assertEqual(saved["slug"], "backend-python")
+        self.assertEqual(saved["category"], "backend/python")
+        self.assertTrue(saved["verified"])
+        self.assertEqual(saved["verification"]["verified_count"], 1)
+        self.assertEqual(len(saved["copied_keyframes"]), 1)
+        self.assertTrue((self.lib / "backend-python" / "SKILL.md").is_file())
+
+        # Subsequent get_skill returns the newly saved canonical skill
+        get_res = json.loads(by_id[302]["result"]["content"][0]["text"])
+        self.assertEqual(get_res["slug"], "backend-python")
+        self.assertEqual(get_res["verification_counts"]["verified"], 1)
+
+        # All traversal & invalid keyframe attempts MUST be rejected with isError=True
+        for bad_id in (303, 304, 305, 306, 307, 308):
+            res = by_id[bad_id]["result"]
+            self.assertTrue(res["isError"], f"Traversal/bad request id={bad_id} was not rejected!")
+
+        # Nothing written outside library root
+        self.assertFalse((self.tdir / "escaped-skill").exists())
+        self.assertFalse((self.lib / "devops-ok").exists())
 
 
 if __name__ == "__main__":

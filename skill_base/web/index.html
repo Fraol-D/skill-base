@@ -18,6 +18,10 @@
 
     <div class="topbar-actions">
       <button id="btn-open-ingest" class="btn btn-primary" type="button">+ Ingest &amp; Merge</button>
+      <button id="btn-byok-pill" class="mode-pill mode-byok-local" type="button" title="Configure AI Extractor / Bring Your Own Key (BYOK)">
+        <span class="dot"></span>
+        <span id="byok-pill-label">Local Mode (Free)</span>
+      </button>
       <button id="btn-mode-pill" class="mode-pill mode-local" type="button" title="Configure optional Supabase sharing">
         <span class="dot"></span>
         <span id="mode-label">Local Mode</span>
@@ -135,6 +139,7 @@
               <span id="ingest-progress-text" class="progress-text">Starting...</span>
             </div>
           </div>
+          <div id="ingest-result-meta" class="alert alert-info hidden" role="status"></div>
           <div id="ingest-error" class="alert alert-error hidden"></div>
           <div id="ingest-warnings" class="alert alert-warn hidden"></div>
         </form>
@@ -156,6 +161,7 @@
                 <span id="detail-visibility-pill" class="badge"></span>
                 <span id="detail-curator-badge" class="badge badge-curator-verified hidden">★ Curator Verified</span>
                 <span id="detail-overall-verif" class="badge"></span>
+                <span id="detail-extractor-badge" class="badge badge-extractor hidden"></span>
                 <span id="detail-ymyl-badge" class="badge badge-ymyl hidden">YMYL Notice</span>
                 <span id="detail-updated" class="muted small"></span>
               </div>
@@ -321,6 +327,61 @@
       </div>
     </div>
   </aside>
+
+  <!-- AI Extractor / BYOK Settings Modal -->
+  <div id="byok-modal-backdrop" class="drawer-backdrop hidden"></div>
+  <div id="byok-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="byok-modal-title">
+    <div class="drawer-header">
+      <h2 id="byok-modal-title">AI Extractor / BYOK Settings</h2>
+      <button id="btn-close-byok" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+    </div>
+    <div class="status-card">
+      <div class="detail-meta-row" style="margin-bottom: 0;">
+        <span id="byok-status-badge" class="badge badge-private">Local Mode (Free)</span>
+      </div>
+      <p class="muted small" style="margin: 0;">
+        Optionally bring your own API key for multimodal LLM extraction (transcript + screen keyframes). Without a key, skill-base runs 100% locally for free.
+      </p>
+    </div>
+    <form id="byok-form" class="stack">
+      <label class="field">
+        <span class="field-label">Provider</span>
+        <select id="byok-provider" class="input">
+          <option value="gemini">Gemini (Free Tier — Recommended)</option>
+          <option value="openai">OpenAI</option>
+          <option value="custom">Custom OpenAI-Compatible</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">API Key</span>
+        <div class="input-with-action">
+          <input id="byok-api-key" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your API key..." />
+          <button id="btn-byok-toggle-key" class="btn btn-secondary btn-sm" type="button">Show</button>
+        </div>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Model Override (optional)</span>
+        <input id="byok-model" class="input" type="text" autocomplete="off" placeholder="Default: gemini-2.0-flash" />
+      </label>
+
+      <label id="byok-base-url-field" class="field">
+        <span class="field-label">Custom Base URL (optional)</span>
+        <input id="byok-base-url" class="input" type="url" autocomplete="off" placeholder="https://api.openai.com/v1" />
+      </label>
+
+      <p class="privacy-note small muted">
+        Stored only in your browser's localStorage — never saved on our server.
+      </p>
+
+      <div class="btn-group">
+        <button id="btn-byok-save" class="btn btn-primary btn-sm" type="submit">Save</button>
+        <button id="btn-byok-clear" class="btn btn-danger-ghost btn-sm" type="button">Clear Key</button>
+        <button id="btn-cancel-byok" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </div>
+    </form>
+  </div>
 
   <!-- Report / Flag Moderation Modal -->
   <div id="report-modal-backdrop" class="drawer-backdrop hidden"></div>

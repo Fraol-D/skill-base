@@ -101,6 +101,9 @@ code, pre { font-family: var(--font-mono); }
   background: #94a3b8;
 }
 .mode-pill.mode-supabase .dot { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.6); }
+.mode-pill.mode-byok-local .dot { background: #94a3b8; }
+.mode-pill.mode-byok-active { border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.1); }
+.mode-pill.mode-byok-active .dot { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.7); }
 
 /* Local Mode Banner */
 .local-banner {
@@ -275,6 +278,7 @@ code, pre { font-family: var(--font-mono); }
 .badge-private { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
 .badge-public { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
 .badge-group { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+.badge-extractor { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.32); }
 
 /* Ingest Form */
 .ingest-form { display: flex; flex-direction: column; gap: 14px; }
@@ -308,6 +312,10 @@ code, pre { font-family: var(--font-mono); }
 .alert { padding: 10px 12px; border-radius: 7px; font-size: 12.5px; }
 .alert-error { background: var(--danger-bg); color: var(--danger-fg); border: 1px solid rgba(239, 68, 68, 0.35); }
 .alert-warn { background: var(--partial-bg); color: var(--partial-fg); border: 1px solid rgba(245, 158, 11, 0.35); }
+.alert-info { background: rgba(56, 189, 248, 0.12); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.35); }
+.input-with-action { display: flex; gap: 6px; align-items: center; }
+.input-with-action .input { flex: 1; }
+.privacy-note { margin: 0; line-height: 1.4; }
 .alert-ymyl {
   margin-top: 12px;
   background: rgba(249, 115, 22, 0.12);

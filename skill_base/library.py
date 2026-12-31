@@ -732,6 +732,8 @@ class IngestPipelineResult:
     ingested: IngestedVideo
     merged: bool
     verification_report: VerificationReport | None = None
+    extractor_used: str = "local"
+    keyframes_attached: int = 0
 
 
 def ingest_into_library(
@@ -748,6 +750,11 @@ def ingest_into_library(
     verify_timeout: float = 15.0,
     yt_dlp_bin: str | None = None,
     ffmpeg_bin: str | None = None,
+    llm_api_key: str | None = None,
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
+    llm_base_url: str | None = None,
+    max_keyframes: int | None = None,
 ) -> IngestPipelineResult:
     """Run the full skill_base ingest -> extract -> merge -> write -> optional verify pipeline."""
     norm_cat = normalize_category(category)
@@ -771,8 +778,16 @@ def ingest_into_library(
         ffmpeg_bin=ffmpeg_bin,
     )
 
-    extractor = get_extractor()
+    extractor = get_extractor(
+        api_key=llm_api_key,
+        provider=llm_provider,
+        model=llm_model,
+        base_url=llm_base_url,
+        max_keyframes=max_keyframes,
+    )
     steps = extractor.extract(ingested, norm_cat)
+    extractor_used = str(getattr(extractor, "last_extractor_used", "local") or "local")
+    keyframes_attached = int(getattr(extractor, "last_keyframes_attached", 0) or 0)
     incoming_doc = build_skill_document(ingested, norm_cat, steps)
 
     merged = False
@@ -802,4 +817,6 @@ def ingest_into_library(
         ingested=ingested,
         merged=merged,
         verification_report=report,
+        extractor_used=extractor_used,
+        keyframes_attached=keyframes_attached,
     )

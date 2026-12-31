@@ -45,7 +45,20 @@ MAX_UPLOAD_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap for local video uploa
 _VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
 _TRANSCRIPT_EXTS = {".txt", ".vtt", ".srt", ".json", ".json3", ".xml", ".md"}
 CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-Requested-With"
+CORS_ALLOW_HEADERS = (
+    "Content-Type, Authorization, X-Requested-With, "
+    "X-LLM-API-Key, X-LLM-Provider, X-LLM-Model, X-LLM-Base-Url"
+)
+
+
+def _sanitize_secret(text: str, secret: str | None) -> str:
+    if not secret:
+        return text
+    cleaned = text.replace(secret, "[REDACTED]")
+    encoded = urllib.parse.quote(secret, safe="")
+    if encoded and encoded != secret:
+        cleaned = cleaned.replace(encoded, "[REDACTED]")
+    return cleaned
 
 
 def get_default_port() -> int:
@@ -646,6 +659,12 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
             else:
                 source = title or f"local-{category.replace('/', '-')}"
 
+        # Optional per-request BYOK LLM headers (never logged, stored, echoed, or written to os.environ)
+        llm_api_key = (self.headers.get("X-LLM-API-Key") or "").strip() or None
+        llm_provider = (self.headers.get("X-LLM-Provider") or "").strip() or None
+        llm_model = (self.headers.get("X-LLM-Model") or "").strip() or None
+        llm_base_url = (self.headers.get("X-LLM-Base-Url") or "").strip() or None
+
         def _execute_ingest(job_id: str | None = None) -> dict[str, Any]:
             tmp_dir = Path(tempfile.mkdtemp(prefix="skill-base-upload-"))
             try:
@@ -692,6 +711,10 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
                     published_at=published_at,
                     verify=verify,
                     keep_video=keep_video,
+                    llm_api_key=llm_api_key,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    llm_base_url=llm_base_url,
                 )
 
                 # If user uploaded a local video and explicitly checked keep_video, preserve a copy
@@ -711,15 +734,22 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
                     )
 
                 detail = get_skill_detail(self.server.library_dir, result.document.name)
+                safe_warnings = [
+                    _sanitize_secret(str(w), llm_api_key) for w in result.ingested.warnings
+                ]
                 payload = {
                     "skill": detail,
                     "merged": result.merged,
-                    "warnings": list(result.ingested.warnings),
+                    "warnings": safe_warnings,
+                    "extractor_used": result.extractor_used,
+                    "keyframes_attached": result.keyframes_attached,
                     "stats": {
                         "video_id": result.ingested.metadata.video_id,
                         "title": result.ingested.metadata.title,
                         "transcript_segments": len(result.ingested.transcript),
                         "keyframes": len(result.ingested.keyframes),
+                        "keyframes_attached": result.keyframes_attached,
+                        "extractor_used": result.extractor_used,
                         "temp_video_deleted": result.ingested.temp_video_deleted,
                         "kept_video_path": result.ingested.kept_video_path,
                     },
@@ -749,15 +779,18 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
                     )
                 return payload
             except Exception as exc:
+                safe_msg = _sanitize_secret(str(exc), llm_api_key)
                 if job_id:
                     self.server.set_job_state(
                         job_id,
                         status="error",
                         stage="error",
                         progress=100,
-                        error=str(exc),
-                        message=f"Ingest failed: {exc}",
+                        error=safe_msg,
+                        message=f"Ingest failed: {safe_msg}",
                     )
+                if safe_msg != str(exc):
+                    raise RuntimeError(safe_msg) from None
                 raise
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)

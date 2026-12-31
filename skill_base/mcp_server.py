@@ -1,11 +1,13 @@
 """Lightweight stdlib stdio MCP Server (JSON-RPC 2.0) for the skill-base library.
 
-Exposes 4 tools over standard MCP stdio transport (newline-delimited JSON-RPC 2.0,
+Exposes 6 tools over standard MCP stdio transport (newline-delimited JSON-RPC 2.0,
 with graceful support for Content-Length LSP-style headers if received):
   - list_skills(category?)
   - search_skills(query, category?)
   - get_skill(skill_id? | category? | slug?)
   - get_skill_reference(skill_id, filename)  # strict path-traversal protection
+  - extract_video_bundle(source, transcript_file?, max_keyframes?, keep_video?)
+  - save_canonical_skill(category, markdown, title?, slug?, source?, verified?, keyframe_paths?)
 
 Zero third-party dependencies — Python 3.13 stdlib only.
 """
@@ -14,11 +16,17 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import shutil
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from skill_base import __version__
+from skill_base.extractor import DEFAULT_MAX_KEYFRAMES, sample_keyframes
+from skill_base.guardrails import detect_ymyl
+from skill_base.ingestion import canonical_youtube_url, extract_video_id, ingest_video
 from skill_base.library import (
     get_skill_detail,
     list_skills,
@@ -26,6 +34,54 @@ from skill_base.library import (
     resolve_skill_dir,
     search_skills,
 )
+from skill_base.skill_io import (
+    build_description,
+    parse_skill_markdown,
+    write_skill_folder,
+)
+from skill_base.utils import (
+    category_to_slug,
+    format_provenance,
+    format_timestamp,
+    normalize_category,
+    slugify,
+    utc_now_iso,
+)
+from skill_base.verifier import verify_skill
+
+_SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_ALLOWED_KEYFRAME_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+_CANONICAL_AUTHORING_INSTRUCTIONS = """\
+Synthesize a canonical agentskills.io SKILL.md from the video transcript and extracted keyframes in this bundle:
+1. Inspect BOTH the timestamped transcript segments AND the extracted keyframe images at their file paths on disk.
+   Capture on-screen terminal commands, CLI flags, code snippets, config changes, and UI steps even if not spoken aloud.
+2. Distill story-format / narrative walkthroughs by stripping fluff, intros, and anecdotes into concise imperative steps.
+3. Format SKILL.md with valid YAML frontmatter:
+   ---
+   name: <category-slug>
+   description: "Use when working on <category> tasks. Canonical workflow distilled from ..."
+   metadata:
+     category: <category>
+     sources:
+       - video_id: <video_id>
+         url: "<source_url>"
+         title: "<video_title>"
+         published_at: "<YYYY-MM-DD>"
+         ingested_at: "<ISO-8601-UTC>"
+     updated_at: "<ISO-8601-UTC>"
+     visibility: private
+   ---
+4. Under `## Steps`, write numbered steps in this exact format:
+   1. [EXECUTE] [status: unverified] [source: <video_id>@MM:SS] Short imperative action
+      ```sh
+      exact runnable command
+      ```
+   2. [DECIDE] [status: unverified] [source: <video_id>@MM:SS] Tradeoff or choice criteria
+   3. [HAND OFF] [status: unverified] [source: <video_id>@MM:SS] Manual UI, login, credential, or approval step
+5. Include exact `[source: <video_id>@MM:SS]` provenance on every step (at least 2 concrete steps).
+6. Call `save_canonical_skill` with `category`, `markdown`, optional `title`, `slug`, `source`, `keyframe_paths`, and `verified: true` to save (and optionally sandbox-verify) the skill into the library.
+"""
 
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = {
@@ -129,7 +185,129 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "extract_video_bundle",
+        "description": (
+            "Ingest a YouTube URL/ID or local video into a structured agent bundle "
+            "(metadata, cleaned timestamped transcript, sampled keyframe paths + timestamps, "
+            "and canonical SKILL.md authoring instructions) so the calling agent can synthesize "
+            "SKILL.md directly with zero extra LLM API key. Cleans up temp video files unless keep_video=true."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "description": "YouTube URL/ID or local video file path.",
+                },
+                "transcript_file": {
+                    "type": "string",
+                    "description": "Optional path to a local transcript file (JSON, VTT, SRT, or timestamped text).",
+                },
+                "max_keyframes": {
+                    "type": "integer",
+                    "description": "Maximum number of evenly sampled keyframes to return (default: 12).",
+                    "minimum": 0,
+                    "default": DEFAULT_MAX_KEYFRAMES,
+                },
+                "keep_video": {
+                    "type": "boolean",
+                    "description": "Keep downloaded video instead of automatically deleting temp video (default: false).",
+                    "default": False,
+                },
+            },
+            "required": ["source"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "save_canonical_skill",
+        "description": (
+            "Safely write an agent-authored canonical SKILL.md into the skill library with strict "
+            "slug/category path-traversal validation, automatic references/ generation, optional "
+            "keyframe copying, and optional blind sandbox verification."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "description": "Canonical category hierarchy (e.g. 'devops/git').",
+                },
+                "markdown": {
+                    "type": "string",
+                    "description": "Canonical SKILL.md markdown content.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Optional human-readable skill title.",
+                },
+                "slug": {
+                    "type": "string",
+                    "description": "Optional explicit folder slug (defaults to slugified category).",
+                },
+                "source": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "object"},
+                    ],
+                    "description": "Optional source video URL/ID or source metadata object.",
+                },
+                "verified": {
+                    "type": "boolean",
+                    "description": "If true, run blind sandbox verification immediately after saving.",
+                    "default": False,
+                },
+                "keyframe_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of keyframe image file paths to copy into references/keyframes/.",
+                },
+            },
+            "required": ["category", "markdown"],
+            "additionalProperties": False,
+        },
+    },
 ]
+
+
+def _validate_safe_category(raw_category: str) -> str:
+    """Validate and normalize a category path while strictly rejecting traversal attempts."""
+    if not isinstance(raw_category, str) or not raw_category.strip():
+        raise ValueError("'category' must be a non-empty string.")
+    raw = raw_category.strip()
+    if (
+        "\x00" in raw
+        or "\\" in raw
+        or raw.startswith("/")
+        or re.match(r"^[A-Za-z]:", raw)
+    ):
+        raise PermissionError("Invalid category (path traversal or absolute path rejected).")
+    segments = [seg.strip() for seg in raw.split("/")]
+    if any(seg in ("", ".", "..") or ".." in seg for seg in segments):
+        raise PermissionError("Invalid category (path traversal rejected).")
+    return normalize_category(raw)
+
+
+def _validate_safe_slug(raw_slug: str) -> str:
+    """Validate an explicit skill folder slug while strictly rejecting traversal attempts."""
+    if not isinstance(raw_slug, str) or not raw_slug.strip():
+        raise ValueError("'slug' must be a non-empty string.")
+    raw = raw_slug.strip()
+    if (
+        "\x00" in raw
+        or ".." in raw
+        or "/" in raw
+        or "\\" in raw
+        or ":" in raw
+        or raw.startswith(".")
+    ):
+        raise PermissionError("Invalid skill slug (path traversal or absolute path rejected).")
+    if not _SAFE_SLUG_RE.match(raw):
+        raise ValueError(
+            "Invalid skill slug; use lowercase letters, digits, hyphens, or underscores."
+        )
+    return raw
 
 
 def _jsonrpc_result(req_id: Any, result: Any) -> dict[str, Any]:
@@ -341,6 +519,12 @@ class MCPServer:
                     }
                 return _jsonrpc_result(req_id, _tool_text_result(payload))
 
+            if tool_name == "extract_video_bundle":
+                return self._handle_extract_video_bundle(req_id, arguments)
+
+            if tool_name == "save_canonical_skill":
+                return self._handle_save_canonical_skill(req_id, arguments)
+
             return _jsonrpc_error(req_id, JSONRPC_METHOD_NOT_FOUND, f"Unknown tool: {tool_name}")
 
         except PermissionError as exc:
@@ -351,6 +535,305 @@ class MCPServer:
             return _jsonrpc_result(req_id, _tool_text_result({"error": str(exc)}, is_error=True))
         except Exception as exc:
             return _jsonrpc_error(req_id, JSONRPC_INTERNAL_ERROR, f"Internal error: {exc}")
+
+    def _handle_extract_video_bundle(
+        self,
+        req_id: Any,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        source = arguments.get("source")
+        if not isinstance(source, str) or not source.strip():
+            return _jsonrpc_error(
+                req_id, JSONRPC_INVALID_PARAMS, "'source' must be a non-empty string."
+            )
+        source = source.strip()
+
+        transcript_file = arguments.get("transcript_file")
+        if transcript_file is not None:
+            if not isinstance(transcript_file, str) or not transcript_file.strip():
+                return _jsonrpc_error(
+                    req_id, JSONRPC_INVALID_PARAMS, "'transcript_file' must be a non-empty string."
+                )
+            if "\x00" in transcript_file:
+                raise PermissionError("Invalid null byte in transcript_file.")
+            transcript_file = transcript_file.strip()
+
+        raw_max_kf = arguments.get("max_keyframes", DEFAULT_MAX_KEYFRAMES)
+        if isinstance(raw_max_kf, bool) or not isinstance(raw_max_kf, int) or raw_max_kf < 0:
+            return _jsonrpc_error(
+                req_id,
+                JSONRPC_INVALID_PARAMS,
+                "'max_keyframes' must be a non-negative integer.",
+            )
+        max_keyframes = raw_max_kf
+
+        keep_video = arguments.get("keep_video", False)
+        if not isinstance(keep_video, bool):
+            return _jsonrpc_error(
+                req_id, JSONRPC_INVALID_PARAMS, "'keep_video' must be a boolean."
+            )
+
+        lib_root = self.library_dir.resolve()
+        bundle_root = (lib_root / ".bundles").resolve()
+        if not bundle_root.is_relative_to(lib_root):
+            raise PermissionError("Invalid bundle staging directory.")
+        bundle_root.mkdir(parents=True, exist_ok=True)
+
+        vid_preview, _ = extract_video_id(source)
+        bundle_id = f"{slugify(vid_preview, max_length=32)}-{uuid.uuid4().hex[:8]}"
+        bundle_dir = (bundle_root / bundle_id).resolve()
+        if not bundle_dir.is_relative_to(bundle_root):
+            raise PermissionError("Invalid bundle directory.")
+        keyframes_dir = bundle_dir / "keyframes"
+        keyframes_dir.mkdir(parents=True, exist_ok=True)
+
+        ingested = ingest_video(
+            source,
+            transcript_file=transcript_file,
+            keyframes_dir=keyframes_dir,
+            keep_video=keep_video,
+            video_download_dir=(bundle_dir / "videos") if keep_video else None,
+        )
+
+        # Sample keyframes evenly up to max_keyframes and prune unsampled temp files inside bundle_dir
+        sampled_kfs = sample_keyframes(ingested.keyframes, max_keyframes=max_keyframes)
+        kept_paths = {Path(kf.path).resolve() for kf in sampled_kfs if kf.path}
+        for existing_kf in keyframes_dir.glob("*"):
+            if existing_kf.is_file() and existing_kf.resolve() not in kept_paths:
+                existing_kf.unlink(missing_ok=True)
+
+        meta = ingested.metadata
+        transcript_items: list[dict[str, Any]] = []
+        for seg in ingested.transcript:
+            cleaned = re.sub(r"\s+", " ", seg.text).strip()
+            if not cleaned:
+                continue
+            transcript_items.append(
+                {
+                    "start_sec": round(float(seg.start_sec), 2),
+                    "end_sec": round(float(seg.end_sec), 2),
+                    "timestamp": format_timestamp(seg.start_sec),
+                    "provenance": format_provenance(meta.video_id, seg.start_sec),
+                    "text": cleaned,
+                }
+            )
+
+        keyframe_items: list[dict[str, Any]] = []
+        for idx, kf in enumerate(sampled_kfs, start=1):
+            keyframe_items.append(
+                {
+                    "index": idx,
+                    "timestamp_sec": round(float(kf.timestamp_sec), 2),
+                    "timestamp": format_timestamp(kf.timestamp_sec),
+                    "provenance": format_provenance(meta.video_id, kf.timestamp_sec),
+                    "path": str(Path(kf.path).resolve()) if kf.path else "",
+                    "note": kf.note,
+                }
+            )
+
+        bundle_payload = {
+            "bundle_id": bundle_id,
+            "bundle_dir": str(bundle_dir),
+            "metadata": {
+                "video_id": meta.video_id,
+                "title": meta.title,
+                "url": meta.url,
+                "source": source,
+                "published_at": meta.published_at,
+                "channel": meta.channel,
+                "duration_sec": meta.duration_sec,
+                "ingested_at": meta.ingested_at,
+            },
+            "transcript": transcript_items,
+            "keyframes": keyframe_items,
+            "warnings": list(ingested.warnings),
+            "temp_video_deleted": ingested.temp_video_deleted,
+            "kept_video_path": ingested.kept_video_path,
+            "authoring_instructions": _CANONICAL_AUTHORING_INSTRUCTIONS,
+        }
+        return _jsonrpc_result(req_id, _tool_text_result(bundle_payload))
+
+    def _handle_save_canonical_skill(
+        self,
+        req_id: Any,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        raw_category = arguments.get("category")
+        if not isinstance(raw_category, str) or not raw_category.strip():
+            return _jsonrpc_error(
+                req_id, JSONRPC_INVALID_PARAMS, "'category' must be a non-empty string."
+            )
+        markdown = arguments.get("markdown")
+        if not isinstance(markdown, str) or not markdown.strip():
+            return _jsonrpc_error(
+                req_id, JSONRPC_INVALID_PARAMS, "'markdown' must be a non-empty string."
+            )
+
+        title = arguments.get("title")
+        if title is not None and not isinstance(title, str):
+            return _jsonrpc_error(req_id, JSONRPC_INVALID_PARAMS, "'title' must be a string.")
+
+        raw_slug = arguments.get("slug")
+        if raw_slug is not None and not isinstance(raw_slug, str):
+            return _jsonrpc_error(req_id, JSONRPC_INVALID_PARAMS, "'slug' must be a string.")
+
+        source = arguments.get("source")
+        if source is not None and not isinstance(source, (str, dict)):
+            return _jsonrpc_error(
+                req_id, JSONRPC_INVALID_PARAMS, "'source' must be a string or object."
+            )
+
+        verified = arguments.get("verified", False)
+        if not isinstance(verified, bool):
+            return _jsonrpc_error(req_id, JSONRPC_INVALID_PARAMS, "'verified' must be a boolean.")
+
+        keyframe_paths = arguments.get("keyframe_paths")
+        if keyframe_paths is not None:
+            if not isinstance(keyframe_paths, list) or not all(
+                isinstance(p, str) for p in keyframe_paths
+            ):
+                return _jsonrpc_error(
+                    req_id,
+                    JSONRPC_INVALID_PARAMS,
+                    "'keyframe_paths' must be an array of file path strings.",
+                )
+
+        # Strict path-traversal validation BEFORE writing anything
+        norm_cat = _validate_safe_category(raw_category)
+        resolved_slug = (
+            _validate_safe_slug(raw_slug) if raw_slug is not None else category_to_slug(norm_cat)
+        )
+        # Re-validate derived slug as defense in depth
+        resolved_slug = _validate_safe_slug(resolved_slug)
+
+        lib_root = self.library_dir.resolve()
+        lib_root.mkdir(parents=True, exist_ok=True)
+        skill_dir = (lib_root / resolved_slug).resolve()
+        if (
+            skill_dir == lib_root
+            or skill_dir.parent != lib_root
+            or not skill_dir.is_relative_to(lib_root)
+        ):
+            raise PermissionError("Skill path escapes the library root directory.")
+
+        # Validate keyframe_paths strictly before mutating disk
+        validated_kf_sources: list[Path] = []
+        for raw_kf in keyframe_paths or []:
+            cleaned_kf = raw_kf.strip()
+            if not cleaned_kf:
+                continue
+            if "\x00" in cleaned_kf or ".." in Path(cleaned_kf).parts or ".." in cleaned_kf:
+                raise PermissionError("Path traversal rejected in keyframe_paths.")
+            kf_src = Path(cleaned_kf)
+            if kf_src.suffix.lower() not in _ALLOWED_KEYFRAME_EXTS:
+                raise PermissionError(
+                    f"Unsupported keyframe file type '{kf_src.suffix}'; only image files are allowed."
+                )
+            if not kf_src.is_file():
+                raise FileNotFoundError(f"Keyframe file not found: {cleaned_kf}")
+            validated_kf_sources.append(kf_src.resolve())
+
+        doc = parse_skill_markdown(markdown)
+        doc.name = resolved_slug
+        doc.category = norm_cat
+        doc.updated_at = doc.updated_at or utc_now_iso()
+        if not doc.extra_metadata.get("visibility"):
+            doc.extra_metadata["visibility"] = "private"
+        if title and title.strip():
+            doc.extra_metadata["title"] = title.strip()
+
+        if source is not None:
+            if isinstance(source, dict):
+                src_dict = {str(k): str(v) for k, v in source.items() if v is not None}
+                vid = src_dict.get("video_id", "")
+                if vid and not any(s.get("video_id") == vid for s in doc.sources):
+                    doc.sources.append(src_dict)
+                elif not vid and src_dict:
+                    doc.sources.append(src_dict)
+            elif source.strip():
+                vid, is_yt = extract_video_id(source.strip())
+                if not any(s.get("video_id") == vid for s in doc.sources):
+                    doc.sources.append(
+                        {
+                            "video_id": vid,
+                            "url": canonical_youtube_url(vid) if is_yt else source.strip(),
+                            "title": (title or doc.extra_metadata.get("title") or resolved_slug),
+                            "published_at": "",
+                            "ingested_at": utc_now_iso(),
+                        }
+                    )
+
+        if not doc.description.strip():
+            doc.description = build_description(norm_cat, doc.sources)
+
+        step_text = "\n".join(
+            " ".join(p for p in (s.summary, s.details, " ".join(s.commands)) if p)
+            for s in doc.steps
+        )
+        ymyl = detect_ymyl(
+            title=str(doc.extra_metadata.get("title") or doc.name),
+            category=doc.category,
+            summary=doc.description or doc.overview,
+            body=f"{doc.overview}\n{step_text}",
+        )
+        doc.extra_metadata["ymyl_flagged"] = ymyl.is_ymyl
+
+        skill_md_path = write_skill_folder(skill_dir, doc)
+
+        copied_keyframes: list[str] = []
+        if validated_kf_sources:
+            refs_kf_dir = (skill_dir / "references" / "keyframes").resolve()
+            if not refs_kf_dir.is_relative_to(skill_dir):
+                raise PermissionError("Keyframe destination escapes skill directory.")
+            refs_kf_dir.mkdir(parents=True, exist_ok=True)
+            kf_md_lines = [
+                f"# Keyframes Reference — {doc.name}",
+                "",
+                "| # | File |",
+                "| --- | --- |",
+            ]
+            for idx, src_file in enumerate(validated_kf_sources, start=1):
+                safe_name = f"{idx:03d}_{slugify(src_file.stem, max_length=48)}{src_file.suffix.lower()}"
+                dest = (refs_kf_dir / safe_name).resolve()
+                if not dest.is_relative_to(refs_kf_dir):
+                    raise PermissionError("Keyframe destination escapes references/keyframes/.")
+                shutil.copy2(src_file, dest)
+                rel = dest.relative_to(skill_dir).as_posix()
+                copied_keyframes.append(rel)
+                kf_md_lines.append(f"| {idx} | `{rel}` |")
+            kf_md_lines.append("")
+            (skill_dir / "references" / "keyframes.md").write_text(
+                "\n".join(kf_md_lines), encoding="utf-8"
+            )
+
+        verification_payload: dict[str, Any] | None = None
+        if verified:
+            report = verify_skill(skill_md_path)
+            verification_payload = {
+                "verified_at": report.verified_at,
+                "verified_count": report.verified_count,
+                "partial_count": report.partial_count,
+                "unverified_count": report.unverified_count,
+            }
+
+        detail = get_skill_detail(self.library_dir, resolved_slug)
+        return _jsonrpc_result(
+            req_id,
+            _tool_text_result(
+                {
+                    "skill_id": detail["skill_id"],
+                    "slug": detail["slug"],
+                    "category": detail["category"],
+                    "skill_md_path": str(skill_md_path),
+                    "references": detail["references"],
+                    "copied_keyframes": copied_keyframes,
+                    "verified": verified,
+                    "verification": verification_payload,
+                    "verification_counts": detail["verification_counts"],
+                    "skill_markdown": detail["skill_markdown"],
+                }
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Stdio Transport Loop (NDJSON default + Content-Length fallback)
