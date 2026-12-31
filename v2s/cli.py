@@ -10,6 +10,7 @@ from v2s.extractor import get_extractor
 from v2s.ingestion import ingest_video
 from v2s.skill_io import build_skill_document, parse_skill_markdown, write_skill_folder
 from v2s.utils import category_to_slug, format_timestamp, normalize_category
+from v2s.verifier import format_verification_report, verify_skill
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,12 +117,22 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         print(f"Keyframe timestamps: {ts_preview}")
     for w in ingested.warnings:
         print(f"  [warn] {w}", file=sys.stderr)
+
+    if args.verify:
+        report = verify_skill(skill_md_path)
+        print()
+        print(format_verification_report(report))
     return 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    print(f"Verification not yet implemented (Phase 3 target): {args.skill_dir}", file=sys.stderr)
-    return 1
+    try:
+        report = verify_skill(args.skill_dir, timeout=args.timeout)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(format_verification_report(report))
+    return 0
 
 
 def _cmd_list(args: argparse.Namespace) -> int:

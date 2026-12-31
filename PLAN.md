@@ -8,7 +8,7 @@ Living build plan for converting educational YouTube videos into categorized, ca
 | --- | --- | --- | --- |
 | Cycle 1 | Phase 1: Video Ingestion Pipeline | done | YouTube URL/ID + oEmbed/watch-page/yt-dlp fallback, JSON/VTT/SRT/txt transcripts, ffmpeg keyframes, 7 tests passing |
 | Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | done | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, topic `references/`, local + pluggable LLM extractors |
-| Cycle 1 | Phase 3: Blind Sandbox Verification | in progress | Fresh verifier reading only `SKILL.md`, isolated temp sandbox, `verified`/`partial`/`unverified` badges |
+| Cycle 1 | Phase 3: Blind Sandbox Verification | done | Fresh blind verifier (`v2s/verifier.py`) reading only `SKILL.md`, isolated temp sandbox, safety guard, badge write-back, 4 tests passing |
 | Cycle 1 | Phase 4: Canonical Skill Merging | not started | Merge new videos into existing canonical category skills without duplicates |
 | Cycle 2 | Provenance-Based Conflict Resolution | deferred | Out of scope for Cycle 1 |
 | Cycle 2 | Cross-Skill Graph & Execution Feedback Loop | deferred | Out of scope for Cycle 1 |
@@ -34,11 +34,11 @@ Status values: `not started` | `in progress` | `done` | `blocked`
 - [x] Pluggable LLM extractor (env-configured) + deterministic local structured extractor (zero paid API keys required)
 
 ### Phase 3: Blind Sandbox Verification
-- [ ] Fresh verifier module that reads ONLY the generated `SKILL.md` (zero access to video, transcript, or source files)
-- [ ] Execute safe `[EXECUTE]` steps inside an isolated temporary sandbox directory
-- [ ] Skip `[HAND OFF]`, `[DECIDE]`, and unsafe/destructive commands (never silently mark unsafe steps green)
-- [ ] Badge every step `verified`, `partial`, or `unverified`, write verification status back into the skill, and print summary
-- [ ] Automated tests proving safe steps become `verified` and unsafe/hand-off/decide steps are flagged `unverified`/`partial`
+- [x] Fresh verifier module that reads ONLY the generated `SKILL.md` (zero access to video, transcript, or source files)
+- [x] Execute safe `[EXECUTE]` steps inside an isolated temporary sandbox directory
+- [x] Skip `[HAND OFF]`, `[DECIDE]`, and unsafe/destructive commands (never silently mark unsafe steps green)
+- [x] Badge every step `verified`, `partial`, or `unverified`, write verification status back into the skill, and print summary
+- [x] Automated tests proving safe steps become `verified` and unsafe/hand-off/decide steps are flagged `unverified`/`partial`
 
 ### Phase 4: Canonical Skill Merging & End-to-End Verification
 - [ ] Merge a second video in the same canonical category into the existing skill folder (no duplicate `SKILL.md` per video)
