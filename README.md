@@ -1,77 +1,88 @@
-# skill-base (`v2s`)
+# skill-base
 
-Convert educational videos into categorized, canonical, agent-ready `SKILL.md` skills (`agentskills.io` spec) with blind sandbox verification, multi-video merging, a lean local Web UI, minimal Supabase sharing + GitHub packaging fallback, and a lightweight stdio MCP server.
+Convert educational videos into categorized, canonical, agent-ready `SKILL.md` skills (`agentskills.io` spec) with blind sandbox verification, multi-video merging, a lean local Web UI, minimal Supabase sharing + GitHub packaging fallback, quality-filtering guardrails, and a lightweight stdio MCP server.
 
-> **Status**: Cycle 1 core + Next Milestone (Lean Web UI, Minimal Supabase Sharing + GitHub Packaging Fallback, Stdio MCP Server) complete — see [PLAN.md](PLAN.md) for the roadmap and [docs/PRODUCT_DECISIONS.md](docs/PRODUCT_DECISIONS.md) for product strategy and MVP boundaries.
+> **Tracking & Docs:**
+> - **Primary Live Tracker (Notion):** [skill-base — Status Tracker](https://app.notion.com/p/447290bc-1959-811e-a1d5-daee49509d65?pvs=204)
+> - **Repo Status Backup:** [STATUS.md](STATUS.md)
+> - **Build Plan & Roadmap:** [docs/PLAN.md](docs/PLAN.md)
+> - **Product Decisions & Guardrails:** [docs/PRODUCT_DECISIONS.md](docs/PRODUCT_DECISIONS.md)
 
 ## Architecture
 
-Zero third-party Python runtime dependencies (Python 3.13 stdlib-first); all modules live under `v2s/`:
+Zero third-party Python runtime dependencies (Python 3.13 stdlib-first); all modules live under `skill_base/`:
 
 | Module / File | Role |
 | --- | --- |
-| `v2s/__main__.py`, `v2s/cli.py` | CLI entrypoint implementing `ingest`, `verify`, `list`, `serve`, `package`, and `mcp` |
-| `v2s/ingestion.py` | **Phase 1**: YouTube URL/ID parsing, `yt-dlp` metadata/captions/video download with automatic temp video cleanup (`--keep-video` opt-in), pure-Python oEmbed/watch-page fallback, JSON/VTT/SRT/txt local transcripts, and `ffmpeg` keyframe extraction |
-| `v2s/extractor.py` | **Phase 2**: Deterministic zero-key `LocalStructuredExtractor` plus optional env-configured `LLMExtractor` (OpenAI-compatible & Gemini) |
-| `v2s/skill_io.py` | **Phase 2**: `agentskills.io` `SKILL.md` YAML frontmatter serializer/parser and `references/` (`commands.md`, `keyframes.md`, `transcript-notes.md`) writer |
-| `v2s/verifier.py` | **Phase 3**: Blind sandbox verifier reading **only** `SKILL.md`, safety guard for shell commands, isolated temp execution, and `verified`/`partial`/`unverified` badge write-back |
-| `v2s/merger.py` | **Phase 4**: Canonical category skill merging (`merge_skill_documents`) that deduplicates identical/overlapping steps while preserving all `[source: <video_id>@MM:SS]` provenance |
-| `v2s/library.py` | Shared library browser, search, visibility metadata (`private`/`public`/`group`), path-safe reference reader, and ingest orchestration |
-| `v2s/server.py`, `v2s/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`) |
-| `v2s/packager.py` | One-command GitHub packaging fallback (folder or `.zip` bundle with `SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, `skill-package.json`) |
-| `v2s/mcp_server.py` | Lightweight stdlib JSON-RPC 2.0 MCP server over stdio (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference`) |
-| `supabase/schema.sql`, `.env.example` | Optional Supabase free-tier schema (`profiles`, `skills`, `groups`, `group_members`, `group_skills`) with strict Row-Level Security (RLS) |
-| `v2s/models.py`, `v2s/utils.py` | Shared dataclasses, category slugification, timestamp helpers, and provenance formatting |
+| `skill_base/__main__.py`, `skill_base/cli.py` | CLI entrypoint implementing `ingest`, `verify`, `list`, `serve`, `package`, and `mcp` |
+| `skill_base/ingestion.py` | **Phase 1**: YouTube URL/ID parsing, `yt-dlp` metadata/captions/video download with automatic temp video cleanup (`--keep-video` opt-in), pure-Python oEmbed/watch-page fallback, JSON/VTT/SRT/txt local transcripts, and `ffmpeg` keyframe extraction |
+| `skill_base/extractor.py` | **Phase 2**: Deterministic zero-key `LocalStructuredExtractor` plus optional env-configured `LLMExtractor` (OpenAI-compatible & Gemini) |
+| `skill_base/skill_io.py` | **Phase 2**: `agentskills.io` `SKILL.md` YAML frontmatter serializer/parser and `references/` (`commands.md`, `keyframes.md`, `transcript-notes.md`) writer |
+| `skill_base/verifier.py` | **Phase 3**: Blind sandbox verifier reading **only** `SKILL.md`, safety guard for shell commands, isolated temp execution, and `verified`/`partial`/`unverified` badge write-back |
+| `skill_base/merger.py` | **Phase 4**: Canonical category skill merging (`merge_skill_documents`) that deduplicates identical/overlapping steps while preserving all `[source: <video_id>@MM:SS]` provenance |
+| `skill_base/guardrails.py` | All 4 MVP public quality-filtering guardrails: private-by-default & verification-first ranking, deterministic YMYL (medical/legal/financial) guardrail, pre-publish quality & duplicate gate, and moderation report payload validation |
+| `skill_base/library.py` | Shared library browser, search, visibility + pre-publish enforcement (`private`/`public`/`group`), local moderation report logging, path-safe reference reader, and ingest orchestration |
+| `skill_base/server.py`, `skill_base/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`) with Public Discovery ranking, `Curator Verified` badges, YMYL non-advice banners, and Report/Flag modal |
+| `skill_base/packager.py` | One-command GitHub packaging fallback (folder or `.zip` bundle with `SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, `skill-package.json`) |
+| `skill_base/mcp_server.py` | Lightweight stdlib JSON-RPC 2.0 MCP server over stdio (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference`) |
+| `supabase/schema.sql`, `.env.example` | Complete idempotent Supabase free-tier schema (`profiles`, `skills` with `curator_verified` & `ymyl_flagged` + curator trigger/RLS guard, `groups`, `group_members`, `group_skills`, `skill_reports`) with strict Row-Level Security (RLS) |
+| `skill_base/models.py`, `skill_base/utils.py` | Shared dataclasses, category slugification, timestamp helpers, and provenance formatting |
 
 ## Quick Start
 
 ### 1. Launch the Lean Web UI
 
 ```powershell
-python -m v2s serve --host 127.0.0.1 --port 8765 --library skills
+python -m skill_base serve --host 127.0.0.1 --port 8765 --library skills
 ```
 
 Open `http://127.0.0.1:8765` to:
 - Paste a YouTube URL or drag-and-drop a local video / transcript file into a canonical category (with `--verify` and `--keep-video` toggles and live progress).
-- Browse, search, and filter canonical skills with distinct `[EXECUTE]`, `[HAND OFF]`, and `[DECIDE]` badges, clickable YouTube timestamp links (`&t=<seconds>s`), and `verified` / `partial` / `unverified` badges.
+- Browse, search, and filter canonical skills (including **Public Discovery**, ranked `Curator Verified` → `verified` → `partial` → `unverified`) with distinct `[EXECUTE]`, `[HAND OFF]`, and `[DECIDE]` badges, clickable YouTube timestamp links (`&t=<seconds>s`), YMYL non-advice warning banners, and a **Report / Flag** button on public skills.
 - One-click **Copy SKILL.md**, **Download SKILL.md**, **Export Folder (.zip)**, and **Package for GitHub (.zip)**.
 
 ### 2. CLI Commands
 
 ```powershell
 # Ingest a YouTube video (auto-deletes the temporary downloaded video after keyframe extraction)
-python -m v2s ingest <youtube-url-or-id> --category devops/git [--library skills] [--keep-video] [--verify]
+python -m skill_base ingest <youtube-url-or-id> --category devops/git [--library skills] [--keep-video] [--verify]
 
 # Ingest with local offline fixtures (user-supplied --local-video files are never deleted)
-python -m v2s ingest <source> --category backend/docker [--library skills] [--local-video path.mp4] [--transcript-file notes.txt] [--title "Title"] [--date YYYY-MM-DD] [--verify]
+python -m skill_base ingest <source> --category backend/docker [--library skills] [--local-video path.mp4] [--transcript-file notes.txt] [--title "Title"] [--date YYYY-MM-DD] [--verify]
 
 # Run blind sandbox verification on an existing skill folder or SKILL.md
-python -m v2s verify skills/backend-docker [--timeout 15]
+python -m skill_base verify skills/backend-docker [--timeout 15]
 
 # List canonical skills in a library
-python -m v2s list [--library skills]
+python -m skill_base list [--library skills]
 
 # Package a skill for GitHub (directory or .zip bundle)
-python -m v2s package devops/git --out dist/devops-git.zip --library skills
-python -m v2s package devops/git --out dist/devops-git-repo --library skills
+python -m skill_base package devops/git --out dist/devops-git.zip --library skills
+python -m skill_base package devops/git --out dist/devops-git-repo --library skills
 ```
 
-### 3. Optional Supabase Free-Tier Sharing (Local Mode by Default)
+### 3. Optional Supabase Free-Tier Sharing & Quality Guardrails (Local Mode by Default)
 
-By default, `v2s serve` runs 100% offline in **Local Mode** (`private` visibility, zero cloud setup). To enable public profiles and invite-only friend groups:
+By default, `python -m skill_base serve` runs 100% offline in **Local Mode** (`private` visibility, zero cloud setup). Publishing any skill to `public` enforces all 4 guardrails:
+1. **Private-by-default** + verification-first public ranking (`curator_verified` → `verified` → `partial` → `unverified`).
+2. **YMYL domain policy** (medical, legal, financial): hard-blocked from `public` publishing in MVP; allowed in `private` and `group` visibility with an explicit non-advice warning banner.
+3. **Deterministic pre-publish quality gate**: requires non-empty title/category/summary, `>= 2` concrete steps, valid timestamp provenance on every step, and blocks same-category near-duplicates.
+4. **Lightweight human moderation**: `POST /api/skills/<id>/report` + **Report / Flag** button (works with Supabase `public.skill_reports` and in local preview mode) plus curator-protected `curator_verified` badges.
 
-1. Create a free Supabase project and run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor (sets up `profiles`, `skills`, `groups`, `group_members`, `group_skills` with strict `auth.uid()` RLS policies).
+To enable optional cloud sharing on Supabase's free tier:
+
+1. Create a free Supabase project and run the single complete migration [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor.
 2. Copy [`.env.example`](.env.example) to `.env` and fill in `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
-3. Restart `python -m v2s serve` and click the top-right status pill to sign in, publish `public` share links, or create/join invite-only `group` hubs.
+3. Restart `python -m skill_base serve` and click the top-right status pill to sign in, publish `public` share links, or create/join invite-only `group` hubs.
 
-Prefer zero cloud setup? Use the one-click **Package for GitHub** button in the Web UI or `python -m v2s package <skill-or-category> --out <dir-or-zip>`.
+Prefer zero cloud setup? Use the one-click **Package for GitHub** button in the Web UI or `python -m skill_base package <skill-or-category> --out <dir-or-zip>`.
 
 ### 4. Lightweight Stdio MCP Server (Claude Code / Cursor)
 
 Start manually:
 
 ```powershell
-python -m v2s mcp --library skills
+python -m skill_base mcp --library skills
 ```
 
 Exposed MCP tools: `list_skills`, `search_skills`, `get_skill`, and `get_skill_reference` (strict path-traversal protection).
@@ -83,7 +94,7 @@ Ready-to-paste config for **Claude Code** (`.mcp.json`) or **Cursor** (`.cursor/
   "mcpServers": {
     "skill-base": {
       "command": "python",
-      "args": ["-m", "v2s", "mcp", "--library", "C:/Users/fraol/Desktop/skill-base/skills"],
+      "args": ["-m", "skill_base", "mcp", "--library", "C:/Users/fraol/Desktop/skill-base/skills"],
       "cwd": "C:/Users/fraol/Desktop/skill-base"
     }
   }
@@ -92,7 +103,7 @@ Ready-to-paste config for **Claude Code** (`.mcp.json`) or **Cursor** (`.cursor/
 
 ### Temporary Video Cleanup Behavior
 
-- When ingesting a YouTube URL/ID without `--local-video`, `v2s` downloads the video via `yt-dlp` into a temp directory for `ffmpeg` keyframe extraction and **automatically deletes it afterward** (including on errors, via `try`/`finally`).
+- When ingesting a YouTube URL/ID without `--local-video`, `skill_base` downloads the video via `yt-dlp` into a temp directory for `ffmpeg` keyframe extraction and **automatically deletes it afterward** (including on errors, via `try`/`finally`).
 - Pass `--keep-video` to preserve the downloaded YouTube video under `skills/<category-slug>/videos/`.
 - User-supplied `--local-video` files are **never deleted**.
 
@@ -113,7 +124,7 @@ skills/<category-slug>/
 - **Python 3.13+** (tested on Python 3.13.1; `requires-python >= 3.11`, stdlib-only runtime)
 - **`yt-dlp`** (recommended): fetches real YouTube metadata, preferred English captions, and downloads video for `ffmpeg` keyframe extraction. Falls back cleanly to pure-Python oEmbed/watch-page fetch when absent.
 - **`ffmpeg`** (on `PATH`): enables scene-change/interval keyframe extraction; degrades gracefully if absent.
-- **Optional LLM extractor env vars** (defaults to deterministic local extraction): `V2S_LLM_API_KEY` (with optional `V2S_LLM_PROVIDER`, `V2S_LLM_MODEL`, `V2S_LLM_BASE_URL`), `OPENAI_API_KEY`, or `GEMINI_API_KEY`.
+- **Optional LLM extractor env vars** (defaults to deterministic local extraction): `SKILL_BASE_LLM_API_KEY` (with optional `SKILL_BASE_LLM_PROVIDER`, `SKILL_BASE_LLM_MODEL`, `SKILL_BASE_LLM_BASE_URL`), `OPENAI_API_KEY`, or `GEMINI_API_KEY`.
 - **Optional Supabase sharing env vars**: `SUPABASE_URL`, `SUPABASE_ANON_KEY`.
 
 ## Running Tests

@@ -1,4 +1,4 @@
-"""Tests for the Lightweight Stdio MCP Server (`python -m v2s mcp`)."""
+"""Tests for the Lightweight Stdio MCP Server (`python -m skill_base mcp`)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from v2s.library import ingest_into_library
+from skill_base.library import ingest_into_library
 
 
 GIT_TRANSCRIPT = """\
@@ -63,7 +63,7 @@ class TestMCPServerStdio(unittest.TestCase):
 
     def _run_mcp_session(self, messages: list[dict | str]) -> list[dict]:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "v2s", "mcp", "--library", str(self.lib)],
+            [sys.executable, "-m", "skill_base", "mcp", "--library", str(self.lib)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -138,7 +138,7 @@ class TestMCPServerStdio(unittest.TestCase):
         init_res = by_id[1]["result"]
         self.assertEqual(init_res["protocolVersion"], "2024-11-05")
         self.assertIn("tools", init_res["capabilities"])
-        self.assertEqual(init_res["serverInfo"]["name"], "skill-base-v2s")
+        self.assertEqual(init_res["serverInfo"]["name"], "skill-base")
 
         # 2. ping
         self.assertEqual(by_id[2]["result"], {})

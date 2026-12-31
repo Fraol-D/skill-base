@@ -18,8 +18,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from v2s.models import SkillDocument, SkillStep
-from v2s.utils import normalize_category
+from skill_base.models import SkillDocument, SkillStep
+from skill_base.utils import normalize_category
 
 # ---------------------------------------------------------------------------
 # 1. Private-by-default visibility & verification-first public ranking

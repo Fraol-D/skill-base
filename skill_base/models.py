@@ -1,4 +1,4 @@
-"""Core data models for the v2s pipeline."""
+"""Core data models for the skill_base pipeline."""
 
 from __future__ import annotations
 

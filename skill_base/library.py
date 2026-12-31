@@ -1,33 +1,61 @@
 """Shared skill library inspection, search, visibility, reference reading, and ingest orchestration.
 
-Used across the CLI, Lean Web UI (`v2s serve`), GitHub Packager (`v2s package`),
-and stdio MCP server (`v2s mcp`) so every surface reads and writes the exact same
+Used across the CLI, Lean Web UI (`skill_base serve`), GitHub Packager (`skill_base package`),
+and stdio MCP server (`skill_base mcp`) so every surface reads and writes the exact same
 canonical `agentskills.io` skill folders.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from v2s.extractor import get_extractor
-from v2s.ingestion import canonical_youtube_url, extract_video_id, ingest_video
-from v2s.merger import merge_skill_documents
-from v2s.models import IngestedVideo, SkillDocument, VerificationReport
-from v2s.skill_io import (
+from skill_base.extractor import get_extractor
+from skill_base.guardrails import (
+    DEFAULT_VISIBILITY,
+    REPORT_REASONS,
+    VALID_VISIBILITIES,
+    PublishValidationResult,
+    YmylResult,
+    check_ymyl_visibility,
+    detect_ymyl,
+    normalize_visibility,
+    rank_public_skills,
+    validate_for_public_publish,
+    validate_report_payload,
+    verification_rank_key,
+)
+from skill_base.ingestion import canonical_youtube_url, extract_video_id, ingest_video
+from skill_base.merger import merge_skill_documents
+from skill_base.models import IngestedVideo, SkillDocument, VerificationReport
+from skill_base.skill_io import (
     build_skill_document,
     parse_skill_markdown,
     render_skill_markdown,
     write_skill_folder,
 )
-from v2s.utils import category_to_slug, normalize_category, parse_timestamp, utc_now_iso
-from v2s.verifier import verify_skill
+from skill_base.utils import category_to_slug, normalize_category, parse_timestamp, utc_now_iso
+from skill_base.verifier import verify_skill
 
-VALID_VISIBILITIES = ("private", "public", "group")
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+class PublishValidationError(ValueError):
+    """Raised when a skill fails deterministic public pre-publish quality guardrails."""
+
+    def __init__(self, validation: PublishValidationResult) -> None:
+        self.validation = validation
+        message = (
+            " ".join(validation.errors)
+            if validation.errors
+            else "Public publish blocked by quality guardrails."
+        )
+        super().__init__(message)
 _TEXT_EXTENSIONS = {
     ".md",
     ".markdown",
@@ -118,9 +146,152 @@ def parse_provenance_token(
     }
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _visibility_from_doc(doc: SkillDocument) -> str:
-    raw = str(doc.extra_metadata.get("visibility") or "private").strip().lower()
-    return raw if raw in VALID_VISIBILITIES else "private"
+    raw = doc.extra_metadata.get("visibility")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_VISIBILITY
+    try:
+        return normalize_visibility(str(raw))
+    except ValueError:
+        return DEFAULT_VISIBILITY
+
+
+def _overall_verification_status(doc: SkillDocument) -> str:
+    exec_steps = [s for s in doc.steps if s.tag == "EXECUTE"]
+    if exec_steps:
+        statuses = {s.status for s in exec_steps}
+        if statuses == {"verified"}:
+            return "verified"
+        if "verified" in statuses or "partial" in statuses:
+            return "partial"
+        return "unverified"
+    statuses = {s.status for s in doc.steps}
+    if "verified" in statuses:
+        return "verified"
+    if "partial" in statuses:
+        return "partial"
+    return "unverified"
+
+
+def _detect_skill_ymyl(doc: SkillDocument) -> YmylResult:
+    source_titles = " ".join(
+        str(s.get("title") or "").strip() for s in doc.sources if s.get("title")
+    )
+    step_text = "\n".join(
+        " ".join(
+            p for p in (step.summary, step.details, " ".join(step.commands)) if p
+        )
+        for step in doc.steps
+    )
+    body = "\n".join(p for p in (doc.overview, source_titles, step_text) if p)
+    title = str(doc.extra_metadata.get("title") or doc.name).strip()
+    summary = doc.description.strip() or doc.overview.strip()
+    return detect_ymyl(
+        title=title,
+        category=doc.category,
+        summary=summary,
+        body=body,
+    )
+
+
+def _doc_to_publish_candidate(doc: SkillDocument, *, skill_id: str | None = None) -> dict[str, Any]:
+    source_titles = " ".join(
+        str(s.get("title") or "").strip() for s in doc.sources if s.get("title")
+    )
+    title = str(doc.extra_metadata.get("title") or doc.name).strip()
+    summary = doc.description.strip() or doc.overview.strip()
+    body = "\n".join(p for p in (doc.overview, source_titles) if p)
+    return {
+        "id": (skill_id or doc.name).strip(),
+        "slug": (skill_id or doc.name).strip(),
+        "title": title,
+        "category": doc.category.strip(),
+        "summary": summary,
+        "body": body,
+        "steps": list(doc.steps),
+    }
+
+
+def _reports_log_path(library_dir: str | Path) -> Path:
+    return Path(library_dir) / ".reports.jsonl"
+
+
+def list_skill_reports(
+    library_dir: str | Path,
+    identifier: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read locally persisted moderation reports from `<library>/.reports.jsonl`."""
+    log_path = _reports_log_path(library_dir)
+    if not log_path.is_file():
+        return []
+    target_slug: str | None = None
+    if identifier is not None:
+        target_slug = resolve_skill_dir(library_dir, identifier).name
+    reports: list[dict[str, Any]] = []
+    for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            if target_slug is None or item.get("skill_id") == target_slug:
+                reports.append(item)
+    return reports
+
+
+def submit_skill_report(
+    library_dir: str | Path,
+    identifier: str,
+    reason: str,
+    details: str = "",
+    *,
+    reporter: str = "local-user",
+) -> dict[str, Any]:
+    """Validate and record a lightweight moderation report for a skill."""
+    skill_dir = resolve_skill_dir(library_dir, identifier)
+    validated = validate_report_payload(
+        skill_id=skill_dir.name,
+        reason=reason,
+        details=details,
+    )
+    record: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:12],
+        **validated,
+        "reporter": (reporter or "local-user").strip(),
+        "created_at": utc_now_iso(),
+    }
+    log_path = _reports_log_path(library_dir)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return record
+
+
+def _count_skill_reports(library_dir: Path, slug: str) -> int:
+    log_path = _reports_log_path(library_dir)
+    if not log_path.is_file():
+        return 0
+    count = 0
+    try:
+        for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            if isinstance(item, dict) and item.get("skill_id") == slug:
+                count += 1
+    except (OSError, json.JSONDecodeError):
+        return count
+    return count
 
 
 def _verification_counts(doc: SkillDocument) -> dict[str, int]:
@@ -248,21 +419,39 @@ def resolve_skill_dir(
 
 def skill_doc_to_summary(skill_dir: Path, doc: SkillDocument) -> dict[str, Any]:
     """Build a compact JSON-serializable summary of a canonical skill."""
+    ymyl = _detect_skill_ymyl(doc)
+    curator_verified = _as_bool(doc.extra_metadata.get("curator_verified"))
+    overall_status = _overall_verification_status(doc)
+    slug = skill_dir.name
     return {
-        "skill_id": doc.name,
-        "slug": doc.name,
-        "name": doc.name,
+        "id": slug,
+        "skill_id": doc.name or slug,
+        "slug": slug,
+        "name": doc.name or slug,
+        "title": str(doc.extra_metadata.get("title") or doc.name or slug),
         "category": doc.category,
         "description": doc.description,
         "updated_at": doc.updated_at,
         "source_count": len(doc.sources),
         "step_count": len(doc.steps),
+        "verification_status": overall_status,
         "verification_counts": _verification_counts(doc),
+        "curator_verified": curator_verified,
+        "ymyl_flagged": ymyl.is_ymyl,
+        "ymyl_domains": list(ymyl.domains),
+        "ymyl_warning_banner": ymyl.warning_banner,
+        "ymyl": {
+            "is_ymyl": ymyl.is_ymyl,
+            "domains": list(ymyl.domains),
+            "matched_terms": list(ymyl.matched_terms),
+            "warning_banner": ymyl.warning_banner,
+        },
         "tag_counts": _tag_counts(doc),
         "visibility": _visibility_from_doc(doc),
         "group_id": str(doc.extra_metadata.get("group_id") or ""),
         "share_url": str(doc.extra_metadata.get("share_url") or ""),
         "remote_id": str(doc.extra_metadata.get("remote_id") or ""),
+        "report_count": _count_skill_reports(skill_dir.parent, slug),
         "references": list_reference_files(skill_dir),
         "path": str(skill_dir),
     }
@@ -313,8 +502,14 @@ def skill_doc_to_detail(skill_dir: Path, doc: SkillDocument, raw_markdown: str) 
                 "category": doc.category,
                 "updated_at": doc.updated_at,
                 "visibility": _visibility_from_doc(doc),
+                "curator_verified": summary["curator_verified"],
+                "ymyl_flagged": summary["ymyl_flagged"],
                 "sources": doc.sources,
-                **{k: v for k, v in doc.extra_metadata.items() if k != "visibility"},
+                **{
+                    k: v
+                    for k, v in doc.extra_metadata.items()
+                    if k not in {"visibility", "curator_verified", "ymyl_flagged"}
+                },
             },
         }
     )
@@ -325,13 +520,19 @@ def list_skills(
     library_dir: str | Path,
     *,
     category: str | None = None,
+    visibility: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List canonical skills in `library_dir`, optionally filtered by category prefix."""
+    """List canonical skills in `library_dir`, optionally filtered by category and visibility.
+
+    Public discovery (and general listing) ranks verification-first:
+    ``curator_verified`` > ``verified`` > ``partial`` > ``unverified``.
+    """
     lib = Path(library_dir)
     if not lib.is_dir():
         return []
 
     cat_filter = normalize_category(category) if category and category.strip() else None
+    vis_filter = normalize_visibility(visibility) if visibility and visibility.strip() else None
     results: list[dict[str, Any]] = []
     for skill_md in sorted(lib.glob("*/SKILL.md")):
         raw = skill_md.read_text(encoding="utf-8")
@@ -340,8 +541,13 @@ def list_skills(
             doc_cat = normalize_category(doc.category)
             if doc_cat != cat_filter and not doc_cat.startswith(cat_filter + "/"):
                 continue
-        results.append(skill_doc_to_summary(skill_md.parent, doc))
-    return results
+        item = skill_doc_to_summary(skill_md.parent, doc)
+        if vis_filter and item["visibility"] != vis_filter:
+            continue
+        results.append(item)
+    if vis_filter == "public":
+        return rank_public_skills(results, public_only=True)
+    return rank_public_skills(results, public_only=False)
 
 
 def search_skills(
@@ -349,8 +555,14 @@ def search_skills(
     query: str,
     *,
     category: str | None = None,
+    visibility: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Search canonical skills by text query across name, category, description, steps, and commands."""
+    """Search canonical skills by text query across name, category, description, steps, and commands.
+
+    When ``visibility == "public"``, results are strictly ordered verification-first
+    (``curator_verified`` > ``verified`` > ``partial`` > ``unverified``), with text
+    relevance breaking ties within the same verification tier.
+    """
     lib = Path(library_dir)
     if not lib.is_dir():
         return []
@@ -358,8 +570,9 @@ def search_skills(
     q = (query or "").strip().lower()
     terms = [t for t in re.split(r"\s+", q) if t]
     cat_filter = normalize_category(category) if category and category.strip() else None
+    vis_filter = normalize_visibility(visibility) if visibility and visibility.strip() else None
 
-    scored: list[tuple[int, str, dict[str, Any]]] = []
+    scored: list[tuple[int, dict[str, Any]]] = []
     for skill_md in sorted(lib.glob("*/SKILL.md")):
         raw = skill_md.read_text(encoding="utf-8")
         doc = parse_skill_markdown(raw)
@@ -368,9 +581,12 @@ def search_skills(
             if doc_cat != cat_filter and not doc_cat.startswith(cat_filter + "/"):
                 continue
 
+        item = skill_doc_to_summary(skill_md.parent, doc)
+        if vis_filter and item["visibility"] != vis_filter:
+            continue
+
         if not terms:
-            item = skill_doc_to_summary(skill_md.parent, doc)
-            scored.append((1, doc.name, item))
+            scored.append((1, item))
             continue
 
         title_hay = f"{doc.name} {doc.category} {doc.description}".lower()
@@ -401,13 +617,23 @@ def search_skills(
             for s in doc.steps
             if any(term in f"{s.summary} {' '.join(s.commands)}".lower() for term in terms)
         ][:3]
-        item = skill_doc_to_summary(skill_md.parent, doc)
         item["score"] = score
         item["matched_steps"] = matched_steps
-        scored.append((score, doc.name, item))
+        scored.append((score, item))
 
-    scored.sort(key=lambda tup: (-tup[0], tup[1]))
-    return [item for _, _, item in scored]
+    if vis_filter == "public":
+        scored.sort(
+            key=lambda tup: (
+                verification_rank_key(tup[1])[0],
+                verification_rank_key(tup[1])[1],
+                -tup[0],
+                verification_rank_key(tup[1])[2],
+                verification_rank_key(tup[1])[3],
+            )
+        )
+    else:
+        scored.sort(key=lambda tup: (-tup[0], verification_rank_key(tup[1])))
+    return [item for _, item in scored]
 
 
 def get_skill_detail(library_dir: str | Path, identifier: str) -> dict[str, Any]:
@@ -428,17 +654,48 @@ def update_skill_visibility(
     share_url: str | None = None,
     remote_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist sharing visibility metadata (`private` | `public` | `group`) in `SKILL.md`."""
-    vis = visibility.strip().lower()
-    if vis not in VALID_VISIBILITIES:
-        raise ValueError(
-            f"Invalid visibility '{visibility}'. Expected one of: {', '.join(VALID_VISIBILITIES)}."
-        )
+    """Persist sharing visibility metadata (`private` | `public` | `group`) in `SKILL.md`.
+
+    Enforces all MVP quality-filtering guardrails when publishing to `"public"`:
+    - Blocks YMYL (medical, legal, financial) skills from `"public"` (allows `"private"` / `"group"` with banner).
+    - Requires non-empty title/category/summary, >= 2 concrete steps, valid timestamp provenance,
+      and blocks same-category near-duplicates.
+    """
+    vis = normalize_visibility(visibility)
     skill_dir = resolve_skill_dir(library_dir, identifier)
     skill_md = skill_dir / "SKILL.md"
     doc = parse_skill_markdown(skill_md.read_text(encoding="utf-8"))
+    ymyl = _detect_skill_ymyl(doc)
+
+    if vis == "public":
+        lib = Path(library_dir).resolve()
+        current_resolved = skill_dir.resolve()
+        existing_public: list[dict[str, Any]] = []
+        if lib.is_dir():
+            for other_md in sorted(lib.glob("*/SKILL.md")):
+                other_dir = other_md.parent.resolve()
+                if other_dir == current_resolved:
+                    continue
+                other_doc = parse_skill_markdown(other_md.read_text(encoding="utf-8"))
+                if _visibility_from_doc(other_doc) == "public":
+                    existing_public.append(
+                        _doc_to_publish_candidate(other_doc, skill_id=other_dir.name)
+                    )
+
+        candidate = _doc_to_publish_candidate(doc, skill_id=skill_dir.name)
+        validation = validate_for_public_publish(
+            candidate,
+            existing_public_skills=existing_public,
+        )
+        if not validation.allowed:
+            raise PublishValidationError(validation)
+    else:
+        vis_check = check_ymyl_visibility(vis, ymyl)
+        if not vis_check.allowed:
+            raise ValueError(vis_check.error)
 
     doc.extra_metadata["visibility"] = vis
+    doc.extra_metadata["ymyl_flagged"] = ymyl.is_ymyl
     if vis == "group":
         if group_id is not None:
             doc.extra_metadata["group_id"] = group_id.strip()
@@ -492,7 +749,7 @@ def ingest_into_library(
     yt_dlp_bin: str | None = None,
     ffmpeg_bin: str | None = None,
 ) -> IngestPipelineResult:
-    """Run the full v2s ingest -> extract -> merge -> write -> optional verify pipeline."""
+    """Run the full skill_base ingest -> extract -> merge -> write -> optional verify pipeline."""
     norm_cat = normalize_category(category)
     slug = category_to_slug(norm_cat)
     skill_dir = Path(library_dir) / slug
@@ -525,6 +782,11 @@ def ingest_into_library(
         merged = True
     else:
         final_doc = incoming_doc
+
+    # Enforce private-by-default visibility and record YMYL domain flag
+    final_doc.extra_metadata["visibility"] = _visibility_from_doc(final_doc)
+    ymyl = _detect_skill_ymyl(final_doc)
+    final_doc.extra_metadata["ymyl_flagged"] = ymyl.is_ymyl
 
     skill_md_path = write_skill_folder(skill_dir, final_doc, ingested=ingested)
 

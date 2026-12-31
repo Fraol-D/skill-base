@@ -12,8 +12,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from v2s.models import IngestedVideo, SkillDocument, SkillStep, VALID_STATUSES, VALID_STEP_TAGS
-from v2s.utils import (
+from skill_base.models import IngestedVideo, SkillDocument, SkillStep, VALID_STATUSES, VALID_STEP_TAGS
+from skill_base.utils import (
     category_to_slug,
     dump_yaml,
     format_provenance,
@@ -76,7 +76,8 @@ def build_skill_document(
         steps=steps,
         overview=overview,
         references=list(DEFAULT_REFERENCE_FILES),
-        verification_summary=["Not yet verified. Run `v2s verify <skill-dir>` to verify safe `[EXECUTE]` steps in a blind sandbox."],
+        verification_summary=["Not yet verified. Run `skill_base verify <skill-dir>` to verify safe `[EXECUTE]` steps in a blind sandbox."],
+        extra_metadata={"visibility": "private"},
     )
 
 
@@ -161,9 +162,9 @@ def parse_skill_markdown(content: str) -> SkillDocument:
     if not isinstance(metadata, dict):
         metadata = {}
 
-    name = str(frontmatter.get("name") or "untitled-skill")
+    name = str(frontmatter.get("name") or "") if "name" in frontmatter else "untitled-skill"
     description = str(frontmatter.get("description") or "")
-    category = str(metadata.get("category") or name)
+    category = str(metadata.get("category") or "") if "category" in metadata else name
     raw_sources = metadata.get("sources")
     sources: list[dict[str, str]] = []
     if isinstance(raw_sources, list):

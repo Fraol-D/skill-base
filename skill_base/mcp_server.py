@@ -1,4 +1,4 @@
-"""Lightweight stdlib stdio MCP Server (JSON-RPC 2.0) for the skill-base (v2s) library.
+"""Lightweight stdlib stdio MCP Server (JSON-RPC 2.0) for the skill-base library.
 
 Exposes 4 tools over standard MCP stdio transport (newline-delimited JSON-RPC 2.0,
 with graceful support for Content-Length LSP-style headers if received):
@@ -18,8 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from v2s import __version__
-from v2s.library import (
+from skill_base import __version__
+from skill_base.library import (
     get_skill_detail,
     list_skills,
     read_reference_file,
@@ -157,7 +157,7 @@ def _tool_text_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]
 
 
 class MCPServer:
-    """Stateless-friendly MCP JSON-RPC 2.0 server backed by a local `v2s` skill library."""
+    """Stateless-friendly MCP JSON-RPC 2.0 server backed by a local `skill_base` skill library."""
 
     def __init__(self, library_dir: str | Path = "skills") -> None:
         self.library_dir = Path(library_dir)
@@ -214,7 +214,7 @@ class MCPServer:
                     "protocolVersion": negotiated,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
-                        "name": "skill-base-v2s",
+                        "name": "skill-base",
                         "version": __version__,
                     },
                 },
@@ -420,7 +420,7 @@ class MCPServer:
 
 
 def run_mcp_server(library_dir: str | Path = "skills") -> int:
-    """Entrypoint for `python -m v2s mcp [--library <path>]`."""
+    """Entrypoint for `python -m skill_base mcp [--library <path>]`."""
     server = MCPServer(library_dir=library_dir)
     try:
         return server.serve_stdio()

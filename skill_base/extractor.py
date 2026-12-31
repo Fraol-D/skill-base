@@ -9,8 +9,8 @@ import re
 import urllib.request
 from typing import Any
 
-from v2s.models import IngestedVideo, SkillStep, TranscriptSegment, VALID_STEP_TAGS
-from v2s.utils import format_provenance, format_timestamp
+from skill_base.models import IngestedVideo, SkillStep, TranscriptSegment, VALID_STEP_TAGS
+from skill_base.utils import format_provenance, format_timestamp
 
 
 _FILLER_RE = re.compile(
@@ -438,15 +438,15 @@ class LLMExtractor(BaseExtractor):
 def get_extractor(use_llm: bool = True) -> BaseExtractor:
     """Return LLMExtractor only when an API key env var is set; otherwise LocalStructuredExtractor."""
     if use_llm:
-        v2s_key = os.environ.get("V2S_LLM_API_KEY", "").strip()
+        sb_key = os.environ.get("SKILL_BASE_LLM_API_KEY", "").strip()
         openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        model = os.environ.get("V2S_LLM_MODEL", "").strip() or None
-        base_url = os.environ.get("V2S_LLM_BASE_URL", "").strip() or None
+        model = os.environ.get("SKILL_BASE_LLM_MODEL", "").strip() or None
+        base_url = os.environ.get("SKILL_BASE_LLM_BASE_URL", "").strip() or None
 
-        if v2s_key:
-            provider = os.environ.get("V2S_LLM_PROVIDER", "openai").strip().lower()
-            return LLMExtractor(v2s_key, provider=provider, model=model, base_url=base_url)
+        if sb_key:
+            provider = os.environ.get("SKILL_BASE_LLM_PROVIDER", "openai").strip().lower()
+            return LLMExtractor(sb_key, provider=provider, model=model, base_url=base_url)
         if openai_key:
             return LLMExtractor(openai_key, provider="openai", model=model, base_url=base_url)
         if gemini_key:

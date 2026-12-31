@@ -1,4 +1,4 @@
-"""Lean stdlib HTTP server for the skill-base (v2s) Web UI & REST API.
+"""Lean stdlib HTTP server for the skill-base Web UI & REST API.
 
 Zero third-party dependencies — built on Python 3.13 `http.server.ThreadingHTTPServer`.
 """
@@ -19,21 +19,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from v2s import __version__
-from v2s.library import (
+from skill_base import __version__
+from skill_base.guardrails import REPORT_REASONS
+from skill_base.library import (
     VALID_VISIBILITIES,
+    PublishValidationError,
     get_skill_detail,
     ingest_into_library,
+    list_skill_reports,
     list_skills,
     load_env_config,
     read_reference_file,
     resolve_skill_dir,
     search_skills,
+    submit_skill_report,
     update_skill_visibility,
 )
-from v2s.packager import build_github_package_zip_bytes, export_skill_zip_bytes
-from v2s.utils import normalize_category
-from v2s.verifier import verify_skill
+from skill_base.packager import build_github_package_zip_bytes, export_skill_zip_bytes
+from skill_base.utils import normalize_category
+from skill_base.verifier import verify_skill
 
 WEB_ASSETS_DIR = Path(__file__).resolve().parent / "web"
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap for local video uploads
@@ -78,7 +82,7 @@ def parse_multipart_form_data(
     return fields, files
 
 
-class V2SWebServer(ThreadingHTTPServer):
+class SkillBaseWebServer(ThreadingHTTPServer):
     """Threaded HTTP server carrying skill library path, optional Supabase config, and job registry."""
 
     allow_reuse_address = True
@@ -104,7 +108,7 @@ class V2SWebServer(ThreadingHTTPServer):
         ).strip()
         self.jobs: dict[str, dict[str, Any]] = {}
         self.jobs_lock = threading.Lock()
-        super().__init__(server_address, V2SRequestHandler)
+        super().__init__(server_address, SkillBaseRequestHandler)
 
     def get_public_config(self) -> dict[str, Any]:
         configured = bool(self.supabase_url and self.supabase_anon_key)
@@ -115,6 +119,7 @@ class V2SWebServer(ThreadingHTTPServer):
             "supabase_anon_key": self.supabase_anon_key if configured else "",
             "library": str(self.library_dir),
             "version": __version__,
+            "report_reasons": list(REPORT_REASONS),
         }
 
     def set_job_state(self, job_id: str, **updates: Any) -> dict[str, Any]:
@@ -129,8 +134,8 @@ class V2SWebServer(ThreadingHTTPServer):
             return dict(job) if job is not None else None
 
 
-class V2SRequestHandler(BaseHTTPRequestHandler):
-    server: V2SWebServer
+class SkillBaseRequestHandler(BaseHTTPRequestHandler):
+    server: SkillBaseWebServer
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         # Keep server output clean during tests and CLI usage
@@ -164,6 +169,24 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
 
     def _send_error_json(self, status: int, message: str) -> None:
         self._send_json({"error": message}, status=status)
+
+    def _send_publish_validation_error(self, exc: PublishValidationError) -> None:
+        v = exc.validation
+        self._send_json(
+            {
+                "error": str(exc),
+                "errors": list(v.errors),
+                "warnings": list(v.warnings),
+                "duplicate_of": v.duplicate_of,
+                "ymyl": {
+                    "is_ymyl": v.ymyl.is_ymyl,
+                    "domains": list(v.ymyl.domains),
+                    "matched_terms": list(v.ymyl.matched_terms),
+                    "warning_banner": v.ymyl.warning_banner,
+                },
+            },
+            status=HTTPStatus.BAD_REQUEST,
+        )
 
     def _read_body(self) -> bytes:
         raw_len = self.headers.get("Content-Length")
@@ -221,6 +244,11 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/skills":
                 self._handle_list_skills(qs)
                 return
+            if path == "/api/public/skills":
+                pub_qs = dict(qs)
+                pub_qs["visibility"] = ["public"]
+                self._handle_list_skills(pub_qs)
+                return
             if path.startswith("/api/jobs/"):
                 job_id = urllib.parse.unquote(path[len("/api/jobs/") :]).strip("/")
                 job = self.server.get_job_state(job_id)
@@ -261,8 +289,13 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
                 if len(parts) == 2 and parts[1] == "visibility":
                     self._handle_update_visibility(parts[0])
                     return
+                if len(parts) == 2 and parts[1] == "report":
+                    self._handle_report_skill(parts[0])
+                    return
 
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}")
+        except PublishValidationError as exc:
+            self._send_publish_validation_error(exc)
         except PermissionError as exc:
             self._send_error_json(HTTPStatus.FORBIDDEN, str(exc))
         except FileNotFoundError as exc:
@@ -283,6 +316,8 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
                     self._handle_update_visibility(parts[0])
                     return
             self._send_error_json(HTTPStatus.NOT_FOUND, f"Route not found: {path}")
+        except PublishValidationError as exc:
+            self._send_publish_validation_error(exc)
         except PermissionError as exc:
             self._send_error_json(HTTPStatus.FORBIDDEN, str(exc))
         except FileNotFoundError as exc:
@@ -313,20 +348,31 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_list_skills(self, qs: dict[str, list[str]]) -> None:
         category = (qs.get("category") or [""])[0].strip() or None
+        visibility = (qs.get("visibility") or [""])[0].strip().lower() or None
         query = (qs.get("q") or [""])[0].strip()
-        all_skills = list_skills(self.server.library_dir)
+        all_skills = list_skills(self.server.library_dir, visibility=visibility)
         categories = sorted({s["category"] for s in all_skills if s.get("category")})
 
         if query:
-            items = search_skills(self.server.library_dir, query, category=category)
+            items = search_skills(
+                self.server.library_dir,
+                query,
+                category=category,
+                visibility=visibility,
+            )
         else:
-            items = list_skills(self.server.library_dir, category=category)
+            items = list_skills(
+                self.server.library_dir,
+                category=category,
+                visibility=visibility,
+            )
 
         self._send_json(
             {
                 "skills": items,
                 "categories": categories,
                 "total": len(items),
+                "visibility": visibility or "all",
             }
         )
 
@@ -376,6 +422,11 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
                     "Content-Disposition": f'attachment; filename="{doc.name}-github-package.zip"'
                 },
             )
+            return
+
+        if action == "reports" and len(segments) == 2:
+            reports = list_skill_reports(self.server.library_dir, slug)
+            self._send_json({"skill_id": skill_dir.name, "reports": reports, "total": len(reports)})
             return
 
         if action == "references" and len(segments) >= 3:
@@ -430,7 +481,40 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
             share_url=body.get("share_url"),
             remote_id=body.get("remote_id"),
         )
-        self._send_json({"skill": updated})
+        warnings = [updated["ymyl_warning_banner"]] if updated.get("ymyl_flagged") else []
+        self._send_json({"skill": updated, "warnings": warnings})
+
+    def _handle_report_skill(self, slug: str) -> None:
+        body = self._read_json_body()
+        reason = str(body.get("reason") or "").strip()
+        details = body.get("details", "")
+        if details is None:
+            details = ""
+        elif not isinstance(details, str):
+            raise ValueError("details must be a string.")
+        reporter = str(body.get("reporter") or "local-user").strip() or "local-user"
+        report = submit_skill_report(
+            self.server.library_dir,
+            slug,
+            reason=reason,
+            details=details,
+            reporter=reporter,
+        )
+        cfg = self.server.get_public_config()
+        mode = cfg["mode"]
+        self._send_json(
+            {
+                "report": report,
+                "mode": mode,
+                "persisted": "local",
+                "message": (
+                    "Report recorded for moderation review."
+                    if mode == "supabase"
+                    else "Report recorded in local preview mode (Supabase not configured)."
+                ),
+            },
+            status=HTTPStatus.CREATED,
+        )
 
     def _handle_ingest(self, qs: dict[str, list[str]]) -> None:
         ctype = self.headers.get("Content-Type", "")
@@ -498,7 +582,7 @@ class V2SRequestHandler(BaseHTTPRequestHandler):
                 source = title or f"local-{category.replace('/', '-')}"
 
         def _execute_ingest(job_id: str | None = None) -> dict[str, Any]:
-            tmp_dir = Path(tempfile.mkdtemp(prefix="v2s-upload-"))
+            tmp_dir = Path(tempfile.mkdtemp(prefix="skill-base-upload-"))
             try:
                 if job_id:
                     self.server.set_job_state(
@@ -648,9 +732,9 @@ def create_server(
     dotenv_path: str | Path | None = None,
     supabase_url: str | None = None,
     supabase_anon_key: str | None = None,
-) -> V2SWebServer:
-    """Create and bind a `V2SWebServer` instance (useful for both CLI and automated tests)."""
-    return V2SWebServer(
+) -> SkillBaseWebServer:
+    """Create and bind a `SkillBaseWebServer` instance (useful for both CLI and automated tests)."""
+    return SkillBaseWebServer(
         (host, port),
         library_dir=library_dir,
         dotenv_path=dotenv_path,

@@ -1,10 +1,10 @@
 """One-command GitHub Packaging Fallback & Skill Folder Zip Exporter.
 
-Packages a canonical `v2s` skill folder into a ready-to-push GitHub repository
+Packages a canonical `skill_base` skill folder into a ready-to-push GitHub repository
 directory or `.zip` archive containing:
 - `SKILL.md`
 - `references/` (copied cleanly if present)
-- `README.md` (concise install/usage instructions for Claude Code, Cursor, Codex, and v2s)
+- `README.md` (concise install/usage instructions for Claude Code, Cursor, Codex, and skill-base)
 - `.gitignore`
 - `LICENSE` (MIT)
 - `skill-package.json` (structured package metadata)
@@ -19,11 +19,11 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from v2s import __version__
-from v2s.library import list_reference_files, resolve_skill_dir
-from v2s.models import SkillDocument
-from v2s.skill_io import parse_skill_markdown
-from v2s.utils import utc_now_iso
+from skill_base import __version__
+from skill_base.library import list_reference_files, resolve_skill_dir
+from skill_base.models import SkillDocument
+from skill_base.skill_io import parse_skill_markdown
+from skill_base.utils import utc_now_iso
 
 PACKAGE_GITIGNORE = """\
 # OS & editor files
@@ -116,16 +116,16 @@ mkdir -p .claude/skills/{doc.name}
 cp -r SKILL.md references .claude/skills/{doc.name}/
 ```
 
-Or drop it into your local `skill-base` (`v2s`) library (`skills/{doc.name}/`) and expose it via the `v2s` stdio MCP server:
+Or drop it into your local `skill-base` library (`skills/{doc.name}/`) and expose it via the `skill_base` stdio MCP server:
 
 ```bash
-python -m v2s mcp --library skills
+python -m skill_base mcp --library skills
 ```
 
 ### Verify Locally (Blind Sandbox)
 
 ```bash
-python -m v2s verify .
+python -m skill_base verify .
 ```
 
 ## Sources
@@ -159,7 +159,7 @@ def build_package_metadata(doc: SkillDocument, ref_files: list[str]) -> dict[str
         "sources": doc.sources,
         "references": [f"references/{rel}" for rel in ref_files],
         "generator": {
-            "tool": "skill-base (v2s)",
+            "tool": "skill-base",
             "version": __version__,
         },
         "license": "MIT",

@@ -15,8 +15,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from v2s.library import ingest_into_library
-from v2s.server import create_server
+from skill_base.library import ingest_into_library
+from skill_base.models import SkillDocument, SkillStep
+from skill_base.server import create_server
+from skill_base.skill_io import write_skill_folder
 
 
 SAMPLE_TRANSCRIPT = """\
@@ -30,7 +32,7 @@ def _encode_multipart(
     fields: dict[str, str],
     files: dict[str, tuple[str, bytes, str]] | None = None,
 ) -> tuple[str, bytes]:
-    boundary = "----V2STestBoundary7MA4YWxkTrZu0gW"
+    boundary = "----SkillBaseTestBoundary7MA4YWxkTrZu0gW"
     parts: list[bytes] = []
     for name, value in fields.items():
         parts.append(
@@ -366,6 +368,296 @@ class TestWebServerAPI(unittest.TestCase):
         self.assertEqual(body["verification"]["verified_count"], 1)
         self.assertEqual(body["verification"]["unverified_count"], 2)
         self.assertEqual(body["skill"]["slug"], "devops-git")
+
+    def test_guardrails_private_default_and_verified_first_public_ranking_and_ui_badges(self) -> None:
+        # Web UI HTML/JS exposes Curator Verified badge, YMYL warning banner, and Report / Flag button
+        st_html, _, html_bytes = self._req("/")
+        self.assertEqual(st_html, 200)
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("Curator Verified", html_text)
+        self.assertIn("ymyl-warning-banner", html_text)
+        self.assertIn("Report / Flag", html_text)
+
+        st_js, _, js_bytes = self._req("/static/app.js")
+        self.assertEqual(st_js, 200)
+        self.assertIn(b"/report", js_bytes)
+
+        # Seed 4 public skills across all verification tiers + 1 private skill
+        def _write_public_skill(
+            slug: str,
+            category: str,
+            step_status: str,
+            *,
+            curator_verified: bool = False,
+            visibility: str = "public",
+        ) -> None:
+            doc = SkillDocument(
+                name=slug,
+                description=f"Canonical workflow guide for {category}.",
+                category=category,
+                updated_at="2026-12-31T10:00:00Z",
+                steps=[
+                    SkillStep(
+                        tag="EXECUTE",
+                        summary=f"Run workflow check for {slug}",
+                        sources=["vidRank0001@00:10"],
+                        status=step_status,
+                        commands=["python --version"],
+                    ),
+                    SkillStep(
+                        tag="DECIDE",
+                        summary=f"Choose workflow option for {slug}",
+                        sources=["vidRank0001@00:45"],
+                        status="unverified",
+                    ),
+                ],
+                extra_metadata={
+                    "visibility": visibility,
+                    "curator_verified": curator_verified,
+                },
+            )
+            write_skill_folder(self.lib / slug, doc)
+
+        _write_public_skill("alpha-unverified", "ops/alpha", "unverified", curator_verified=False)
+        _write_public_skill("beta-partial", "ops/beta", "partial", curator_verified=False)
+        _write_public_skill("gamma-verified", "ops/gamma", "verified", curator_verified=False)
+        _write_public_skill("delta-curator", "ops/delta", "unverified", curator_verified=True)
+        _write_public_skill(
+            "omega-private-curator",
+            "ops/omega",
+            "verified",
+            curator_verified=True,
+            visibility="private",
+        )
+
+        # Public listing endpoint excludes private skills and ranks curator -> verified -> partial -> unverified
+        st_pub, _, raw_pub = self._req("/api/skills?visibility=public")
+        self.assertEqual(st_pub, 200)
+        pub_data = json.loads(raw_pub.decode("utf-8"))
+        self.assertEqual(
+            [s["slug"] for s in pub_data["skills"]],
+            ["delta-curator", "gamma-verified", "beta-partial", "alpha-unverified"],
+        )
+        self.assertTrue(pub_data["skills"][0]["curator_verified"])
+        self.assertEqual(pub_data["skills"][1]["verification_status"], "verified")
+        self.assertEqual(pub_data["skills"][2]["verification_status"], "partial")
+        self.assertEqual(pub_data["skills"][3]["verification_status"], "unverified")
+
+        # Dedicated public discovery alias + search query keep verified-first ordering
+        st_search, _, raw_search = self._req("/api/public/skills?q=workflow")
+        self.assertEqual(st_search, 200)
+        search_data = json.loads(raw_search.decode("utf-8"))
+        self.assertEqual(
+            [s["slug"] for s in search_data["skills"]],
+            ["delta-curator", "gamma-verified", "beta-partial", "alpha-unverified"],
+        )
+
+    def test_guardrails_ymyl_public_block_and_private_group_warning_banner(self) -> None:
+        tr_ymyl = self.tdir / "medical.txt"
+        tr_ymyl.write_text(
+            "[00:10] Review insulin prescription dosage with your physician before adjusting.\n"
+            "[00:40] Track blood pressure symptoms and clinical notes daily.\n",
+            encoding="utf-8",
+        )
+        ingest_into_library(
+            "local-medical-1",
+            "medical/pharmacy",
+            self.lib,
+            transcript_file=tr_ymyl,
+            title="Insulin Prescription Dosage Guide",
+            published_at="2026-03-01",
+        )
+
+        # Private default + YMYL warning banner populated
+        st_get, _, raw_get = self._req("/api/skills/medical-pharmacy")
+        self.assertEqual(st_get, 200)
+        detail = json.loads(raw_get.decode("utf-8"))
+        self.assertEqual(detail["visibility"], "private")
+        self.assertTrue(detail["ymyl_flagged"])
+        self.assertIn("medical", detail["ymyl_domains"])
+        self.assertIn("not professional", detail["ymyl_warning_banner"].lower())
+
+        # Hard-blocked from public publishing with HTTP 400
+        st_pub, _, raw_pub = self._req(
+            "/api/skills/medical-pharmacy/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_pub, 400)
+        err_body = json.loads(raw_pub.decode("utf-8"))
+        self.assertIn("ymyl", err_body["error"].lower())
+        self.assertTrue(err_body["ymyl"]["is_ymyl"])
+        self.assertIn("medical", err_body["ymyl"]["domains"])
+
+        # Allowed in group visibility with explicit non-advice warning banner
+        st_grp, _, raw_grp = self._req(
+            "/api/skills/medical-pharmacy/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "group", "group_id": "friends-study"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_grp, 200)
+        grp_body = json.loads(raw_grp.decode("utf-8"))
+        self.assertEqual(grp_body["skill"]["visibility"], "group")
+        self.assertTrue(grp_body["skill"]["ymyl_flagged"])
+        self.assertTrue(any("not professional" in w.lower() for w in grp_body["warnings"]))
+
+    def test_guardrails_pre_publish_gate_and_same_category_duplicate_rejection(self) -> None:
+        # 1. Fewer than 2 concrete steps -> blocked (HTTP 400)
+        one_step_doc = SkillDocument(
+            name="single-step-skill",
+            description="Only one step in this skill.",
+            category="ops/single",
+            updated_at="2026-12-31T10:00:00Z",
+            steps=[
+                SkillStep(
+                    tag="EXECUTE",
+                    summary="Run echo ok",
+                    sources=["vidOne00001@00:05"],
+                    commands=["echo ok"],
+                )
+            ],
+            extra_metadata={"visibility": "private"},
+        )
+        write_skill_folder(self.lib / "single-step-skill", one_step_doc)
+        st_one, _, raw_one = self._req(
+            "/api/skills/single-step-skill/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_one, 400)
+        self.assertIn("at least 2", json.loads(raw_one.decode("utf-8"))["error"].lower())
+
+        # 2. Invalid timestamp provenance -> blocked (HTTP 400)
+        bad_ts_doc = SkillDocument(
+            name="bad-ts-skill",
+            description="Skill with broken timestamp provenance.",
+            category="ops/bad-ts",
+            updated_at="2026-12-31T10:00:00Z",
+            steps=[
+                SkillStep(
+                    tag="EXECUTE",
+                    summary="Step one valid",
+                    sources=["vidOne00001@00:10"],
+                    commands=["echo one"],
+                ),
+                SkillStep(
+                    tag="EXECUTE",
+                    summary="Step two invalid timestamp",
+                    sources=["vidOne00001@99:99"],
+                    commands=["echo two"],
+                ),
+            ],
+            extra_metadata={"visibility": "private"},
+        )
+        write_skill_folder(self.lib / "bad-ts-skill", bad_ts_doc)
+        st_ts, _, raw_ts = self._req(
+            "/api/skills/bad-ts-skill/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_ts, 400)
+        self.assertIn("timestamp provenance", json.loads(raw_ts.decode("utf-8"))["error"].lower())
+
+        # 3. Same-category near-duplicate -> first publishes, near-duplicate blocked with merge prompt
+        st_first, _, _ = self._req(
+            "/api/skills/devops-git/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_first, 200)
+
+        dup_doc = SkillDocument(
+            name="devops-git-copy",
+            description="Duplicate git skill in the exact same category.",
+            category="devops/git",
+            updated_at="2026-12-31T10:00:00Z",
+            steps=[
+                SkillStep(
+                    tag="EXECUTE",
+                    summary="Run python --version to verify Python runtime.",
+                    sources=["vidDup00001@00:15"],
+                    commands=["python --version"],
+                ),
+                SkillStep(
+                    tag="DECIDE",
+                    summary="Choose between rebase vs merge depending on repository history policy.",
+                    sources=["vidDup00001@00:45"],
+                ),
+                SkillStep(
+                    tag="HAND OFF",
+                    summary="Obtain SSH deploy credentials from your administrator before pushing.",
+                    sources=["vidDup00001@01:20"],
+                ),
+            ],
+            extra_metadata={"visibility": "private"},
+        )
+        write_skill_folder(self.lib / "devops-git-copy", dup_doc)
+        st_dup, _, raw_dup = self._req(
+            "/api/skills/devops-git-copy/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_dup, 400)
+        dup_body = json.loads(raw_dup.decode("utf-8"))
+        self.assertEqual(dup_body["duplicate_of"], "devops-git")
+        self.assertIn("merge", dup_body["error"].lower())
+
+    def test_report_flag_endpoint_local_preview_and_validation(self) -> None:
+        # Publish devops-git first
+        st_pub, _, _ = self._req(
+            "/api/skills/devops-git/visibility",
+            method="PATCH",
+            body=json.dumps({"visibility": "public"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_pub, 200)
+
+        # Valid report -> 201 Created and persisted in local preview mode
+        st_rep, _, raw_rep = self._req(
+            "/api/skills/devops-git/report",
+            method="POST",
+            body=json.dumps(
+                {"reason": "inaccurate", "details": "Step 2 needs extra context."}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_rep, 201)
+        rep_body = json.loads(raw_rep.decode("utf-8"))
+        self.assertEqual(rep_body["mode"], "local")
+        self.assertEqual(rep_body["report"]["skill_id"], "devops-git")
+        self.assertEqual(rep_body["report"]["reason"], "inaccurate")
+        self.assertEqual(rep_body["report"]["status"], "open")
+
+        # Verify report is listed via GET /api/skills/<id>/reports
+        st_list, _, raw_list = self._req("/api/skills/devops-git/reports")
+        self.assertEqual(st_list, 200)
+        list_body = json.loads(raw_list.decode("utf-8"))
+        self.assertEqual(list_body["total"], 1)
+        self.assertEqual(list_body["reports"][0]["reason"], "inaccurate")
+
+        # Invalid reason -> 400
+        st_bad, _, _ = self._req(
+            "/api/skills/devops-git/report",
+            method="POST",
+            body=json.dumps({"reason": "made-up-reason"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_bad, 400)
+
+        # Nonexistent skill -> 404
+        st_404, _, _ = self._req(
+            "/api/skills/no-such-skill/report",
+            method="POST",
+            body=json.dumps({"reason": "other"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_404, 404)
 
 
 if __name__ == "__main__":

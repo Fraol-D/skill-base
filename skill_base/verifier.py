@@ -15,9 +15,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from v2s.models import SkillStep, StepVerificationResult, VerificationReport
-from v2s.skill_io import parse_skill_markdown, render_skill_markdown
-from v2s.utils import utc_now_iso
+from skill_base.models import SkillStep, StepVerificationResult, VerificationReport
+from skill_base.skill_io import parse_skill_markdown, render_skill_markdown
+from skill_base.utils import utc_now_iso
 
 # ---------------------------------------------------------------------------
 # Safety Guard — blocks destructive, privileged, network, and out-of-sandbox commands
@@ -296,7 +296,7 @@ def verify_skill(
     verified_at = utc_now_iso()
     results: list[StepVerificationResult] = []
 
-    with tempfile.TemporaryDirectory(prefix="v2s-sandbox-") as tmp_sandbox:
+    with tempfile.TemporaryDirectory(prefix="skill-base-sandbox-") as tmp_sandbox:
         sandbox_dir = Path(tmp_sandbox)
         sandbox_env = _build_sandbox_env(sandbox_dir)
 

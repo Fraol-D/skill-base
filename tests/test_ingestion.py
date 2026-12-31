@@ -13,8 +13,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from v2s.cli import main as cli_main
-from v2s.ingestion import (
+from skill_base.cli import main as cli_main
+from skill_base.ingestion import (
     _select_yt_dlp_subtitle_target,
     extract_keyframes,
     extract_video_id,
@@ -22,7 +22,7 @@ from v2s.ingestion import (
     parse_transcript_file,
     resolve_yt_dlp_command,
 )
-from v2s.utils import format_timestamp, parse_timestamp
+from skill_base.utils import format_timestamp, parse_timestamp
 
 
 def _make_synthetic_video(path: Path) -> bool:
@@ -189,7 +189,7 @@ class TestKeyframeAndFallbackIngestion(unittest.TestCase):
             transcript = tdir / "t.txt"
             transcript.write_text("[00:10] Run python --version\n", encoding="utf-8")
 
-            with mock.patch("v2s.ingestion._http_get_text", side_effect=OSError("offline")):
+            with mock.patch("skill_base.ingestion._http_get_text", side_effect=OSError("offline")):
                 ingested = ingest_video(
                     "https://www.youtube.com/watch?v=abcDEF12345",
                     transcript_file=transcript,
@@ -235,13 +235,13 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
         self.assertEqual(resolve_yt_dlp_command("custom-yt-dlp"), ["custom-yt-dlp"])
 
         # 1. Prefers yt-dlp on PATH
-        with mock.patch("v2s.ingestion.shutil.which", return_value="yt-dlp"):
+        with mock.patch("skill_base.ingestion.shutil.which", return_value="yt-dlp"):
             self.assertEqual(resolve_yt_dlp_command(), ["yt-dlp"])
 
         # 2. Falls back to [sys.executable, "-m", "yt_dlp"] when not on PATH
         with (
-            mock.patch("v2s.ingestion.shutil.which", return_value=None),
-            mock.patch("v2s.ingestion.importlib.util.find_spec", return_value=object()),
+            mock.patch("skill_base.ingestion.shutil.which", return_value=None),
+            mock.patch("skill_base.ingestion.importlib.util.find_spec", return_value=object()),
         ):
             self.assertEqual(resolve_yt_dlp_command(), [sys.executable, "-m", "yt_dlp"])
 
@@ -251,16 +251,16 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
 
         fake_proc = subprocess.CompletedProcess(["py", "-3.13", "-m", "yt_dlp", "--version"], 0, "2026.12.12\n", "")
         with (
-            mock.patch("v2s.ingestion.shutil.which", side_effect=fake_which),
-            mock.patch("v2s.ingestion.importlib.util.find_spec", return_value=None),
-            mock.patch("v2s.ingestion.subprocess.run", return_value=fake_proc),
+            mock.patch("skill_base.ingestion.shutil.which", side_effect=fake_which),
+            mock.patch("skill_base.ingestion.importlib.util.find_spec", return_value=None),
+            mock.patch("skill_base.ingestion.subprocess.run", return_value=fake_proc),
         ):
             self.assertEqual(resolve_yt_dlp_command(), ["py", "-3.13", "-m", "yt_dlp"])
 
         # 4. Returns None cleanly when none are available
         with (
-            mock.patch("v2s.ingestion.shutil.which", return_value=None),
-            mock.patch("v2s.ingestion.importlib.util.find_spec", return_value=None),
+            mock.patch("skill_base.ingestion.shutil.which", return_value=None),
+            mock.patch("skill_base.ingestion.importlib.util.find_spec", return_value=None),
         ):
             self.assertIsNone(resolve_yt_dlp_command())
 
@@ -299,8 +299,8 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
                 return vp, []
 
             with (
-                mock.patch("v2s.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
-                mock.patch("v2s.ingestion.download_youtube_video", side_effect=fake_download),
+                mock.patch("skill_base.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
+                mock.patch("skill_base.ingestion.download_youtube_video", side_effect=fake_download),
             ):
                 ingested = ingest_video(
                     "https://www.youtube.com/watch?v=abcDEF12345",
@@ -334,9 +334,9 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
 
             buf = io.StringIO()
             with (
-                mock.patch("v2s.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
-                mock.patch("v2s.ingestion.download_youtube_video", side_effect=fake_download),
-                mock.patch("v2s.ingestion.extract_keyframes", return_value=([], [])),
+                mock.patch("skill_base.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
+                mock.patch("skill_base.ingestion.download_youtube_video", side_effect=fake_download),
+                mock.patch("skill_base.ingestion.extract_keyframes", return_value=([], [])),
                 redirect_stdout(buf),
             ):
                 rc = cli_main(
@@ -380,9 +380,9 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
                 return vp, []
 
             with (
-                mock.patch("v2s.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
-                mock.patch("v2s.ingestion.download_youtube_video", side_effect=fake_download_1),
-                mock.patch("v2s.ingestion.extract_keyframes", side_effect=RuntimeError("boom")),
+                mock.patch("skill_base.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
+                mock.patch("skill_base.ingestion.download_youtube_video", side_effect=fake_download_1),
+                mock.patch("skill_base.ingestion.extract_keyframes", side_effect=RuntimeError("boom")),
             ):
                 with self.assertRaises(RuntimeError):
                     ingest_video(
@@ -409,9 +409,9 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
                 return vp, []
 
             with (
-                mock.patch("v2s.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
-                mock.patch("v2s.ingestion.download_youtube_video", side_effect=fake_download_2),
-                mock.patch("v2s.ingestion.extract_keyframes", side_effect=RuntimeError("boom")),
+                mock.patch("skill_base.ingestion.resolve_yt_dlp_command", return_value=["yt-dlp"]),
+                mock.patch("skill_base.ingestion.download_youtube_video", side_effect=fake_download_2),
+                mock.patch("skill_base.ingestion.extract_keyframes", side_effect=RuntimeError("boom")),
             ):
                 with self.assertRaises(RuntimeError):
                     ingest_video(
@@ -449,7 +449,7 @@ class TestYtDlpResolutionAndVideoCleanup(unittest.TestCase):
             self.assertEqual(ingested.video_path, str(user_video))
 
             # Error run with default keep_video=False
-            with mock.patch("v2s.ingestion.extract_keyframes", side_effect=RuntimeError("boom")):
+            with mock.patch("skill_base.ingestion.extract_keyframes", side_effect=RuntimeError("boom")):
                 with self.assertRaises(RuntimeError):
                     ingest_video(
                         "https://www.youtube.com/watch?v=abcDEF12345",

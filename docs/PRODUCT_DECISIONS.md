@@ -1,63 +1,71 @@
-# Product Decisions — `skill-base` (`v2s`)
+# Product Decisions — `skill-base`
 
-This document captures the current product direction, MVP scope, quality-filtering guardrails, operational tracking, commercial thesis, and deferred/parked ideas for `skill-base`.
+This document records the canonical product decisions, research basis, MVP scope, quality-filtering guardrails, operational tracking setup, commercial thesis, and deferred/rejected choices for `skill-base`. See [PLAN.md](PLAN.md) for the milestone roadmap and [STATUS.md](../STATUS.md) (mirroring the [Notion Status Tracker](https://app.notion.com/p/447290bc-1959-811e-a1d5-daee49509d65?pvs=204)) for live operational status.
 
 *Last updated: **December 31, 2026***
 
 ---
 
-## 1. MVP Discipline Principle
+## Decision Status Legend (6-State Taxonomy)
 
-- **Ship lean for personal use and friends first.** Every milestone must solve a concrete workflow problem for Fraol and a small circle of early testers before expanding scope.
-- **Validate in order:** prove real usefulness with testers first, then validate market willingness to pay.
-- **No overbuilding before real user demand.** Avoid premature heavy infrastructure, fact-checking models, or complex graph/conflict engines until real users hit those limits in practice.
-
----
-
-## 2. Cycle 1 Status & Live YouTube E2E Policy
-
-- **Built & tested (Phases 1–4):** The core Python `v2s` engine is implemented with zero third-party runtime dependencies:
-  - Video ingestion (`yt-dlp` resolution via `PATH` or `sys.executable -m yt_dlp`, pure-Python metadata/caption fallback, local transcript parsing, and `ffmpeg` keyframe extraction).
-  - Automatic cleanup of temporary downloaded YouTube videos via `try`/`finally` (including on errors), opt-in `--keep-video` preservation, and strict protection so user-supplied `--local-video` files are never deleted.
-  - Canonical `agentskills.io` `SKILL.md` generation with `[EXECUTE]` / `[HAND OFF]` / `[DECIDE]` tags, timestamp provenance, blind sandbox verification (`verified` / `partial` / `unverified`), and multi-video category merging.
-  - Automated test suite passing cleanly via `pytest -v`.
-- **Live YouTube E2E test — marked `user-run-later` (not blocking MVP):**
-  - `yt-dlp` and `ffmpeg` wiring plus automatic video cleanup are complete and verified by unit tests.
-  - Running the live YouTube command inside sandboxed agent shells fails solely due to sandbox network isolation (`Failed to resolve 'www.youtube.com'` / `[Errno 11001] getaddrinfo failed`).
-  - **Decision (Dec 31, 2026):** Mark the live YouTube E2E smoke test as **`user-run-later`** so it does **not** block MVP Web UI, MCP server, sharing, or guardrail milestones. Fraol will run the verification command once outside the sandbox to confirm non-empty captions, `> 0` extracted keyframes, and automatic deletion of the downloaded video file:
-    ```powershell
-    python -m v2s ingest https://www.youtube.com/watch?v=hwP7WQkmECE --category devops/git --library .live_smoke --verify
-    ```
+| Status Tag | Meaning |
+| --- | --- |
+| `[Locked Decision · Dec 31, 2026]` | Final, agreed upon after research and discussion (includes decision, basis, and date). |
+| `[In Progress]` | Actively building right now. |
+| `[Queued]` | Approved to build or run next. |
+| `[Idea]` | Untested hypothesis kept for future market validation. |
+| `[Deferred]` | Parked with stated rationale until real usage justifies the complexity. |
+| `[Rejected]` | Considered and explicitly declined, with reason. |
 
 ---
 
-## 3. Active MVP Scope — Lean Web UI/UX, Minimal Sharing, GitHub Fallback & Stdio MCP Server
+## 1. MVP Discipline & Cycle 1 Core Architecture
 
-Build a lean, zero-bloat personal and friends MVP directly on top of `v2s` (Python 3.13 stdlib-first):
+### Lean Personal-First MVP Discipline `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Ship lean for personal use and friends first; validate real workflow usefulness before expanding scope or monetization. Zero third-party Python runtime dependencies (Python 3.13 stdlib-first).
+- **Basis:** Research and planning discussion confirmed that overbuilding heavy infrastructure, fact-checking models, or multi-video graph engines before real tester pull creates maintenance drag without solving an observed user bottleneck.
 
-### 3.1 Lean Web UI/UX (`python -m v2s serve`)
-- Paste a YouTube link or upload/drag-drop a local screen recording or transcript file.
-- Pick (or type) a canonical category, with optional `--verify` and `--keep-video` toggles.
-- Browse/search/filter the skill library and view canonical `SKILL.md` with distinct `[EXECUTE]` / `[HAND OFF]` / `[DECIDE]` step badges, clickable YouTube timestamp links, and verification badges (`verified` / `partial` / `unverified`, plus `curator_verified` when applicable).
-- One-click Copy `SKILL.md`, Download `SKILL.md`, Export Skill Folder (`.zip`), and Package for GitHub (`.zip`).
+### Cycle 1 Core Pipeline Architecture `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Build the core `skill_base` engine in 4 clean phases:
+  1. **Ingestion (`skill_base/ingestion.py`):** `yt-dlp` resolution (`PATH` or `sys.executable -m yt_dlp`), pure-Python metadata/caption fallback, local JSON/VTT/SRT/txt transcripts, `ffmpeg` keyframe extraction, automatic `try`/`finally` deletion of temporary downloaded YouTube videos (`--keep-video` opt-in), and strict preservation of user-supplied `--local-video` files.
+  2. **Canonical `SKILL.md` Generation (`skill_base/skill_io.py`, `skill_base/extractor.py`):** `agentskills.io`-compliant YAML frontmatter, thin tagged steps (`[EXECUTE]` / `[HAND OFF]` / `[DECIDE]`), exact timestamp provenance (`[source: <video_id>@MM:SS]`), topic-based `references/`, and deterministic zero-key extraction (with optional env-configured LLM extractor).
+  3. **Blind Sandbox Verification (`skill_base/verifier.py`):** Reads **only** `SKILL.md` (never videos or transcripts), enforces a command safety guard, runs safe `[EXECUTE]` commands in an isolated temp sandbox, and writes back `verified` / `partial` / `unverified` badges.
+  4. **Canonical Category Merging (`skill_base/merger.py`):** Merges multiple videos in the same category into one canonical `SKILL.md` while deduplicating overlapping steps and preserving all source timestamps.
+- **Basis:** Keeps generated skills compact, verifiable, auditable back to exact video timestamps, and usable offline with zero API cost.
 
-### 3.2 MCP Server Promoted to Active MVP (`python -m v2s mcp`) + GitHub Packaging Fallback
-- **Decision (Dec 31, 2026):** Promote the local **MCP server (`python -m v2s mcp`)** from Parked to **active MVP**, shipping alongside the **one-command GitHub packaging fallback** (`python -m v2s package` & Web UI button).
-- **How they complement each other:**
-  - **MCP Server (`python -m v2s mcp`):** Standard MCP JSON-RPC 2.0 over stdio (zero third-party runtime dependencies) exposing `list_skills`, `search_skills`, `get_skill`, and `get_skill_reference` (with strict path-traversal protection). Gives local coding agents (**Claude Code**, **Cursor**, **Codex**, and other MCP clients) live, zero-copy tool-based discovery, search, and retrieval directly over a user's canonical skill library—new or updated skills are immediately usable without re-exporting files.
-  - **One-Command GitHub Packaging Fallback (`python -m v2s package` & Web UI button):** Produces standard, portable `agentskills.io` skill folders or `.zip` archives (`SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, and `skill-package.json`) that can be shared via Git, versioned alongside project code, and installed directly across **Claude Code**, **Cursor**, and **Codex** with zero lock-in.
+### Package & CLI Rename to `skill_base` `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Rename the Python package, module entrypoint (`python -m skill_base`), CLI script (`skill-base`), and project metadata cleanly to `skill_base` / `skill-base`.
+- **Basis:** Avoids brand, repository, and CLI command collision with the existing competitor project **`v2s.dev` (`brenoepics/video-to-skill`)**, establishing a distinct identity aligned with the `skill-base` repository name.
 
-### 3.3 Minimal Supabase-Backed Sharing (Integrated into UI)
-Keep sharing simple and integrated into the web UI using **Supabase Auth + Row-Level Security** on the free tier (`supabase/schema.sql`), supporting three visibility levels:
-1. **Local / private (`private`)** — default; 100% offline/local with zero Supabase setup, visible only to the creator.
-2. **Public on signed-in user profiles (`public`)** — anyone can browse, inspect, and install published skills (subject to the MVP quality-filtering guardrails below).
-3. **Invite-only groups (`group`)** — private hubs for friends, study groups, or teams to keep internal knowledge private (doubles as the technical foundation for future paid team libraries).
+### Live YouTube E2E Smoke Test Marked `user-run-later` `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Mark live networked YouTube E2E verification as `user-run-later` rather than an MVP blocker; cover `yt-dlp` resolution, subtitle preference, `ffmpeg` keyframes, and automatic temp video cleanup thoroughly with unit tests.
+- **Basis:** Sandboxed agent environments block outbound DNS (`Failed to resolve 'www.youtube.com'` / `[Errno 11001] getaddrinfo failed`). Fraol will run the one-command live verification outside the sandbox when ready:
+  ```powershell
+  py -3.13 -m skill_base ingest https://www.youtube.com/watch?v=hwP7WQkmECE --category devops/git --library .live_smoke --verify
+  ```
 
 ---
 
-## 4. Public Quality Filtering: Research Findings & Decided Guardrails
+## 2. Active MVP Scope — Web UI, MCP Server, Sharing & GitHub Fallback
 
-*(Decided December 31, 2026)*
+### Lean Web UI/UX (`python -m skill_base serve`) `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Ship a zero-dependency stdlib HTTP server (`skill_base/server.py`) and responsive single-page Web UI (`skill_base/web/`) for personal and friends testing: YouTube URL or local video/transcript drag-and-drop ingest, category picker, `--verify` / `--keep-video` toggles, searchable/filterable library browser, structured `SKILL.md` viewer with `[EXECUTE]` / `[HAND OFF]` / `[DECIDE]` tags, clickable YouTube timestamp links, verification + `Curator Verified` badges, YMYL non-advice banners, Report/Flag flow, and one-click Copy / Download / Export `.zip` / Package for GitHub `.zip`.
+- **Basis:** Lowering friction from CLI commands to paste-link-and-inspect makes friends alpha testing immediate without adding Node/bundler complexity.
+
+### Stdio MCP Server Promoted to Active MVP + GitHub Packaging Fallback `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Promote the local stdio MCP server (`python -m skill_base mcp`, JSON-RPC 2.0 over stdio exposing `list_skills`, `search_skills`, `get_skill`, and `get_skill_reference` with path-traversal protection) into the active MVP alongside the one-command GitHub packaging fallback (`python -m skill_base package` & Web UI button).
+- **Basis:** The MCP server is tiny and stdlib-only, giving **Claude Code**, **Cursor**, and **Codex** live zero-copy discovery over canonical skills, while GitHub packaging (`SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, `skill-package.json`) guarantees portable sharing and zero lock-in when users don't want to run a local MCP server.
+
+### Minimal Supabase-Backed Sharing (`supabase/schema.sql`) `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Keep cloud sharing optional (100% offline **Local Mode** by default) and integrated into the Web UI via **Supabase Auth + Row-Level Security** on the free tier (`supabase/schema.sql`) with three database-enforced visibility levels:
+  1. **`private` (default)** — visible only to the creator; works 100% offline with zero Supabase setup.
+  2. **`public`** — published to signed-in user profiles with shareable links, gated by all 4 MVP quality-filtering guardrails below.
+  3. **`group`** — invite-only private hubs for friends, study groups, or teams (doubles as the technical foundation for future paid team hubs).
+- **Basis:** Free-tier Supabase Auth + RLS gives secure private/public/group sharing with minimal code and no custom backend infrastructure to host.
+
+---
+
+## 3. Public Quality Filtering: Research Findings & Decided Guardrails
 
 ### Quality-Filtering Research Findings
 Before designing public sharing, we evaluated how accuracy and trust work across video platforms and agent skill registries:
@@ -70,51 +78,45 @@ Before designing public sharing, we evaluated how accuracy and trust work across
   4. Duplicate detection to preserve canonical category skills.
   5. Lightweight human curation and reporting.
 
-### Our 4 Decided MVP Guardrails
-Implemented as standalone, zero-dependency Python helpers (`v2s/guardrails.py`) plus a Supabase RLS/trigger patch (`supabase/guardrails_patch.sql`):
-
-1. **Private-by-Default + Verification-First Public Ranking:**
-   - Every newly created skill defaults to `visibility = "private"`.
-   - Public search/listings rank **`curator_verified = true`** skills first, followed by sandbox **`verified`**, then **`partial`**, then **`unverified`** (with deterministic tie-breaking).
-2. **High-Stakes YMYL Domain Policy (Medical, Legal, Financial):**
-   - Deterministic category and word-boundary keyword detection (`detect_ymyl`) flags medical, legal, and financial skills without false-positiving on ordinary software/DevOps topics.
-   - **Hard-blocked from `public` publishing in MVP** with a clear explanation.
-   - **Permitted for `private` local use and invite-only `group` hubs** with an explicit **non-advice warning banner**.
-3. **Deterministic Pre-Publish Quality Gate:**
-   - Before a skill can be published publicly (`validate_for_public_publish`), it must pass:
-     - Non-empty `title`, `category`, and `summary` (or `description`).
-     - YMYL public-publish check.
-     - Minimum concrete actionable structure (`>= 2` structured steps).
-     - Valid timestamp provenance on every step (`MM:SS`, `HH:MM:SS`, numeric seconds, or `<source>@<timestamp>`).
-     - Same-category near-duplicate check (token Jaccard similarity on title/steps) blocking duplicates and prompting the author to merge/update the existing canonical skill instead.
-4. **Lightweight Human Moderation (No Heavy Auto Fact-Checker):**
-   - Public skills include a **Report / Flag** flow (`public.skill_reports` with strict RLS and normalized reasons: `inaccurate`, `unsafe_or_ymyl`, `spam_or_duplicate`, `broken_steps`, `other`).
-   - Curators/service role can grant a manual **`curator_verified`** badge in Supabase, protected by a database trigger and curator-only RLS so regular users cannot self-verify.
+### All 4 MVP Quality-Filtering Guardrails & YMYL Policy `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Implement all 4 deterministic + lightweight human guardrails across `skill_base/guardrails.py`, `skill_base/library.py`, `skill_base/server.py`, `skill_base/web/`, and `supabase/schema.sql`:
+  1. **Private-by-Default + Verification-First Public Ranking:** Every newly created skill defaults to `visibility = "private"`. Public discovery/listing/search ranks **`curator_verified = true`** first (with a **Curator Verified** badge), followed by sandbox **`verified`**, then **`partial`**, then **`unverified`** with deterministic tie-breaking.
+  2. **High-Stakes YMYL Domain Policy (Medical, Legal, Financial):** Deterministic category and word-boundary detection (`detect_ymyl`) flags medical, legal, and financial skills without false-positiving on ordinary software/DevOps terms (`health check`, `syntax`, `security`, `diagnostic`). Hard-blocked from `public` publishing in MVP (HTTP 400 + clear UI explanation); permitted in `private` and invite-only `group` visibility with an explicit **non-advice warning banner** rendered in the Web UI.
+  3. **Deterministic Pre-Publish Quality Gate (`validate_for_public_publish`):** Public publishing requires non-empty `title`, `category`, and `summary`/`description`; passing the YMYL public check; at least `2` concrete structured steps; valid timestamp provenance on every step (`MM:SS`, `HH:MM:SS`, numeric seconds, or `<source>@<timestamp>`); and passing a same-category near-duplicate check (token Jaccard similarity blocking near-duplicates and prompting to merge/update the existing canonical skill instead).
+  4. **Lightweight Human Moderation (`POST /api/skills/<id>/report` + `public.skill_reports` + `curator_verified`):** Public skills expose a **Report / Flag** button and API endpoint (working cleanly with Supabase `public.skill_reports` RLS and in local preview/mock mode when Supabase is unconfigured) with normalized reasons (`inaccurate`, `unsafe_or_ymyl`, `spam_or_duplicate`, `broken_steps`, `other`). Manual `curator_verified` badges in `supabase/schema.sql` are protected by `public.is_curator()`, a `BEFORE INSERT/UPDATE` trigger guard (`guard_curator_verified`), and curator-only RLS so regular users cannot self-verify.
+- **Basis:** Directly implements the layered deterministic + human gate model validated by the **Quality-Filtering Research Findings** above, with zero external API cost.
 
 ---
 
-## 5. Operational Tracking Setup
+## 4. Operational Tracking Setup
 
-- **Primary live tracker (Notion):** [skill-base — Status Tracker](https://app.notion.com/p/447290bc-1959-811e-a1d5-daee49509d65?pvs=204) is the single source of truth for live sprint status, blockers, and manual check items.
-- **Repo backup (`STATUS.md`):** [STATUS.md](../STATUS.md) in the repository root mirrors the Notion tracker in concise, scannable markdown (Done, In Progress, Queued Next, Blocked / Waiting, Needs Fraol's Approval or Manual Check, Deferred / Parked) so status stays version-controlled alongside code.
-
----
-
-## 6. Commercial Thesis & Market Validation
-
-- **Market context:** Products like **Scribe**, **Guidde**, **Tango**, and **Loom AI** prove companies willingly pay **$16–$59/seat/month** to turn screen recordings into human-facing SOPs. Meanwhile, free open-source projects (**V2S**, **SkillForge**, **SkillLoom**) cover basic single-video conversion—nobody has won the **B2B agent-skill layer** yet.
-- **Commercial model:**
-  - Keep the local `v2s` CLI, Web UI, and stdio MCP server **free and open-source** for individual developers and organic distribution.
-  - Monetize once validated through **B2B paid private team hubs**, **curated verified niche skill packs**, or **partnering with course creators** to ship AI-ready companion skill bundles alongside their courses.
+### Notion Primary Tracker + `STATUS.md` Repo Backup `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Use [skill-base — Status Tracker (Notion)](https://app.notion.com/p/447290bc-1959-811e-a1d5-daee49509d65?pvs=204) as the primary live sprint tracker and maintain [STATUS.md](../STATUS.md) in the repository root as a concise, version-controlled mirror/backup using the 6-section layout (`Done`, `In Progress`, `Queued Next`, `Blocked / Waiting`, `Needs Fraol's Approval or Manual Check`, `Deferred / Parked`).
+- **Basis:** Gives Fraol fast, mobile-friendly visibility in Notion while keeping an auditable status snapshot directly alongside code and commits.
 
 ---
 
-## 7. Cycle 2 Deferrals & Parked Future Ideas
+## 5. Active Work, Queued Next, Ideas, Deferrals & Rejections
 
-> **Deferral Rationale — Do Not Implement Until Tester & Market Feedback**
-> Every item below adds real architectural, maintenance, or API cost without solving a proven MVP bottleneck yet. We will revisit these only after personal and friends alpha usage (and commercial discovery) demonstrate concrete pull.
+### Currently Building `[In Progress]`
+- *None — MVP integration (Web UI, MCP server, Supabase sharing + GitHub fallback, all 4 quality guardrails, `skill_base` rename, and docs consolidation) is complete.*
 
-- **Provenance-based conflict resolution (Cycle 2):** Resolving disagreements across multiple videos (e.g., superseding outdated advice by publication date vs. surfacing conditional "when to use X vs. Y" tradeoffs) requires real multi-video collision data from active users first.
-- **Cross-skill dependency graph & execution feedback loop (Cycle 2):** Linking related canonical skills and auto-refining steps from real agent run outcomes only pays off once testers run a large enough library in daily agent sessions.
-- **Cloud-native ingestion via Gemini direct YouTube URL understanding (Parked):** Deferred due to recurring API token costs and vendor lock-in while local `yt-dlp` + `ffmpeg` + zero-key extraction already meets MVP needs.
-- **Paid B2B private team hubs, billing & monetization surfaces (Parked):** Deferred until free-tier personal and invite-only group usage confirms retention and real buyer willingness to pay.
+### Approved Next `[Queued]`
+- **Fraol's manual live YouTube smoke test (`user-run-later`):** Run `py -3.13 -m skill_base ingest https://www.youtube.com/watch?v=hwP7WQkmECE --category devops/git --library .live_smoke --verify` in a networked shell to verify live captions, keyframes, and automatic temp video cleanup.
+- **Personal & friends alpha testing feedback:** Use the Web UI (`py -3.13 -m skill_base serve`), MCP server (`py -3.13 -m skill_base mcp`), and GitHub packager on real videos with friends to validate workflow ergonomics and discover real bottlenecks before starting Cycle 2.
+
+### Commercial Thesis & Untested Market Hypotheses `[Idea]`
+- **Market context:** Products like **Scribe**, **Guidde**, **Tango**, and **Loom AI** prove companies willingly pay **$16–$59/seat/month** to turn screen recordings into human-facing SOPs. Meanwhile, free open-source tools (**v2s.dev** / `brenoepics/video-to-skill`, **SkillForge**, **SkillLoom**) cover basic single-video conversion—nobody has won the **B2B agent-skill layer** yet.
+- **Untested commercial paths `[Idea]` (keep local CLI, Web UI, and stdio MCP server free & open-source):**
+  - **Paid B2B private team hubs** (managed group libraries, SSO, billing, team curation) once personal/friends alpha retention proves real pull.
+  - **Curated verified niche skill packs** with human-verified workflows.
+  - **Course-creator partnerships** shipping AI-ready companion skill bundles alongside paid courses.
+
+### Parked Until Real Tester Pull `[Deferred]`
+- **Provenance-based conflict resolution (Cycle 2) `[Deferred]`:** Resolving disagreements across multiple videos (e.g., superseding outdated advice by publication date vs. surfacing conditional "when to use X vs. Y" tradeoffs) requires real multi-video collision data from active users first.
+- **Cross-skill dependency graph & execution feedback loop (Cycle 2) `[Deferred]`:** Linking related canonical skills and refining steps from real agent run outcomes only pays off once testers run a sizable library in daily agent sessions.
+- **Cloud-native ingestion via Gemini direct YouTube URL understanding `[Deferred]`:** Parked due to recurring API token costs and vendor lock-in while local `yt-dlp` + `ffmpeg` + zero-key extraction already satisfies MVP needs.
+
+### Considered & Declined `[Rejected]`
+- **Popularity-based quality scoring via YouTube views/likes `[Rejected]`:** Declined because research consistently shows views and likes have zero or negative correlation with factual accuracy on educational and medical videos—ranking by popularity would amplify engaging misinformation.
+- **Pure LLM medical/scientific fact-checking `[Rejected]`:** Declined for MVP because automated LLM fact-checkers create dangerous false confidence via confident hallucinations on high-stakes domains while adding ongoing API token cost and latency; deterministic YMYL gating + sandbox execution verification + human curation/reporting is safer and cheaper.

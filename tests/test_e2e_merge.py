@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from tests.test_ingestion import _make_synthetic_video
-from v2s.cli import main as cli_main
-from v2s.skill_io import parse_skill_markdown
+from skill_base.cli import main as cli_main
+from skill_base.skill_io import parse_skill_markdown
 
 
 VIDEO_1_TRANSCRIPT = """\

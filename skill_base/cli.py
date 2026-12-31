@@ -1,4 +1,4 @@
-"""CLI entrypoint for v2s: ingest, verify, list, serve, package, mcp."""
+"""CLI entrypoint for skill_base: ingest, verify, list, serve, package, mcp."""
 
 from __future__ import annotations
 
@@ -6,18 +6,18 @@ import argparse
 import sys
 from pathlib import Path
 
-from v2s.library import ingest_into_library
-from v2s.mcp_server import run_mcp_server
-from v2s.packager import package_skill_for_github
-from v2s.server import run_server
-from v2s.skill_io import parse_skill_markdown
-from v2s.utils import format_timestamp
-from v2s.verifier import format_verification_report, verify_skill
+from skill_base.library import ingest_into_library
+from skill_base.mcp_server import run_mcp_server
+from skill_base.packager import package_skill_for_github
+from skill_base.server import run_server
+from skill_base.skill_io import parse_skill_markdown
+from skill_base.utils import format_timestamp
+from skill_base.verifier import format_verification_report, verify_skill
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="v2s",
+        prog="skill_base",
         description="Convert educational videos into canonical, agent-ready SKILL.md skills.",
     )
     sub = parser.add_subparsers(dest="command", required=True)

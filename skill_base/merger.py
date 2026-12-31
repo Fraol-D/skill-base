@@ -15,9 +15,9 @@ from __future__ import annotations
 import copy
 import re
 
-from v2s.models import SkillDocument, SkillStep
-from v2s.skill_io import build_description
-from v2s.utils import utc_now_iso
+from skill_base.models import SkillDocument, SkillStep
+from skill_base.skill_io import build_description
+from skill_base.utils import utc_now_iso
 
 _STOPWORDS = {
     "a",

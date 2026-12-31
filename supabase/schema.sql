@@ -1,10 +1,18 @@
 -- ============================================================================
--- skill-base (v2s) — Minimal Supabase Free-Tier Sharing Schema & Strict RLS
+-- skill-base — Complete Supabase Free-Tier Sharing & Guardrails Schema + RLS
 -- ============================================================================
--- Supports three canonical visibility levels enforced at the database layer:
---   1. private : visible ONLY to the owning user (auth.uid() = owner_id)
---   2. public  : visible to anyone on the owner's public profile & share links
---   3. group   : visible ONLY to the owner and members of linked invite-only groups
+-- Single idempotent migration covering:
+--   1. Three canonical visibility levels enforced at the database layer:
+--      - private : visible ONLY to the owning user (auth.uid() = owner_id)
+--      - public  : visible to anyone on the owner's public profile & share links
+--      - group   : visible ONLY to the owner and members of linked invite-only groups
+--   2. Quality-filtering columns (`curator_verified`, `ymyl_flagged`) on `skills`,
+--      protected by `public.is_curator()`, a BEFORE INSERT/UPDATE trigger guard
+--      (`guard_curator_verified`), and curator-only RLS so regular users cannot
+--      self-verify.
+--   3. Lightweight human moderation (`public.skill_reports`) with strict RLS so
+--      authenticated users can submit/view their own reports while curators and
+--      `service_role` can review and update report status.
 --
 -- Apply in the Supabase SQL Editor (PostgreSQL 15+ with pgcrypto enabled).
 -- ============================================================================
@@ -37,10 +45,17 @@ create table if not exists public.skills (
     metadata jsonb not null default '{}'::jsonb,
     visibility text not null default 'private'
         check (visibility in ('private', 'public', 'group')),
+    curator_verified boolean not null default false,
+    ymyl_flagged boolean not null default false,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     constraint skills_owner_slug_unique unique (owner_id, slug)
 );
+
+-- Idempotent upgrade guard if public.skills already existed prior to guardrails
+alter table public.skills
+    add column if not exists curator_verified boolean not null default false,
+    add column if not exists ymyl_flagged boolean not null default false;
 
 create table if not exists public.groups (
     id uuid primary key default gen_random_uuid(),
@@ -72,16 +87,38 @@ create table if not exists public.group_skills (
     primary key (group_id, skill_id)
 );
 
+create table if not exists public.skill_reports (
+    id uuid primary key default gen_random_uuid(),
+    skill_id uuid not null references public.skills (id) on delete cascade,
+    reporter_id uuid not null references auth.users (id) on delete cascade,
+    reason text not null
+        check (reason in ('inaccurate', 'unsafe_or_ymyl', 'spam_or_duplicate', 'broken_steps', 'other')),
+    details text default ''
+        check (char_length(coalesce(details, '')) <= 2000),
+    status text not null default 'open'
+        check (status in ('open', 'reviewing', 'resolved', 'dismissed')),
+    created_at timestamptz not null default now()
+);
+
 -- ----------------------------------------------------------------------------
 -- 2. Indexes
 -- ----------------------------------------------------------------------------
 
 create index if not exists idx_skills_owner_id on public.skills (owner_id);
 create index if not exists idx_skills_visibility_category on public.skills (visibility, category);
+create index if not exists idx_skills_curator_verified
+    on public.skills (curator_verified)
+    where curator_verified = true;
+create index if not exists idx_skills_ymyl_flagged
+    on public.skills (ymyl_flagged)
+    where ymyl_flagged = true;
 create index if not exists idx_groups_owner_id on public.groups (owner_id);
 create index if not exists idx_group_members_user_id on public.group_members (user_id);
 create index if not exists idx_group_skills_skill_id on public.group_skills (skill_id);
 create index if not exists idx_group_skills_group_id on public.group_skills (group_id);
+create index if not exists idx_skill_reports_skill_id on public.skill_reports (skill_id);
+create index if not exists idx_skill_reports_reporter_id on public.skill_reports (reporter_id);
+create index if not exists idx_skill_reports_status_created on public.skill_reports (status, created_at desc);
 
 -- ----------------------------------------------------------------------------
 -- 3. Triggers & Helper Functions
@@ -111,6 +148,55 @@ drop trigger if exists trg_groups_updated_at on public.groups;
 create trigger trg_groups_updated_at
     before update on public.groups
     for each row execute function public.set_updated_at();
+
+-- Curator privilege check: trusts only server-controlled JWT app_metadata claims
+-- (never user_metadata), Supabase service_role, or database admin roles.
+create or replace function public.is_curator()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+    select
+        current_user in ('postgres', 'supabase_admin')
+        or coalesce(auth.role() = 'service_role', false)
+        or coalesce((auth.jwt() -> 'app_metadata' ->> 'role') = 'curator', false)
+        or coalesce((auth.jwt() -> 'app_metadata' ->> 'is_curator')::boolean, false);
+$$;
+
+revoke all on function public.is_curator() from public;
+grant execute on function public.is_curator() to authenticated, service_role;
+
+-- Trigger guard preventing regular users from self-setting or tampering with curator_verified
+create or replace function public.guard_curator_verified()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+    if tg_op = 'INSERT' then
+        if new.curator_verified is true and not public.is_curator() then
+            raise exception 'Only curators or service_role may set curator_verified = true.'
+                using errcode = '42501';
+        end if;
+    elsif tg_op = 'UPDATE' then
+        if new.curator_verified is distinct from old.curator_verified
+           and not public.is_curator() then
+            raise exception 'Only curators or service_role may modify curator_verified.'
+                using errcode = '42501';
+        end if;
+    end if;
+
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_skills_guard_curator_verified on public.skills;
+create trigger trg_skills_guard_curator_verified
+    before insert or update on public.skills
+    for each row execute function public.guard_curator_verified();
 
 -- Automatically add group creator as owner in group_members
 create or replace function public.handle_new_group()
@@ -236,6 +322,7 @@ alter table public.skills enable row level security;
 alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.group_skills enable row level security;
+alter table public.skill_reports enable row level security;
 
 -- ---- profiles policies ----
 drop policy if exists "profiles_select_public" on public.profiles;
@@ -301,6 +388,15 @@ create policy "skills_update_own"
     to authenticated
     using (auth.uid() = owner_id)
     with check (auth.uid() = owner_id);
+
+-- Curators can moderate rows (e.g. toggle curator_verified / ymyl_flagged); trigger blocks non-curators
+drop policy if exists "skills_curator_update" on public.skills;
+create policy "skills_curator_update"
+    on public.skills
+    for update
+    to authenticated
+    using (public.is_curator())
+    with check (public.is_curator());
 
 drop policy if exists "skills_delete_own" on public.skills;
 create policy "skills_delete_own"
@@ -418,3 +514,45 @@ create policy "group_skills_delete_sharer_or_admin"
         auth.uid() = shared_by
         or public.is_group_admin(group_id, auth.uid())
     );
+
+-- ---- skill_reports policies ----
+revoke all on table public.skill_reports from anon, authenticated;
+grant select, insert on table public.skill_reports to authenticated;
+grant update (status, details) on table public.skill_reports to authenticated;
+grant all on table public.skill_reports to service_role;
+
+-- Authenticated users can submit reports only as themselves (initial status 'open')
+drop policy if exists "skill_reports_insert_own" on public.skill_reports;
+create policy "skill_reports_insert_own"
+    on public.skill_reports
+    for insert
+    to authenticated
+    with check (
+        auth.uid() = reporter_id
+        and status = 'open'
+    );
+
+-- Authenticated users can view only their own submitted reports
+drop policy if exists "skill_reports_select_own" on public.skill_reports;
+create policy "skill_reports_select_own"
+    on public.skill_reports
+    for select
+    to authenticated
+    using (auth.uid() = reporter_id);
+
+-- Curators can view all reports for moderation review (service_role bypasses RLS)
+drop policy if exists "skill_reports_curator_select" on public.skill_reports;
+create policy "skill_reports_curator_select"
+    on public.skill_reports
+    for select
+    to authenticated
+    using (public.is_curator());
+
+-- Curators can review and update report status (service_role bypasses RLS)
+drop policy if exists "skill_reports_curator_update" on public.skill_reports;
+create policy "skill_reports_curator_update"
+    on public.skill_reports
+    for update
+    to authenticated
+    using (public.is_curator())
+    with check (public.is_curator());

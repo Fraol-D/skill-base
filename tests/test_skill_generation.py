@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from v2s.cli import main as cli_main
-from v2s.extractor import LLMExtractor, LocalStructuredExtractor, get_extractor
-from v2s.ingestion import ingest_video
-from v2s.skill_io import build_skill_document, parse_skill_markdown, write_skill_folder
-from v2s.utils import parse_yaml_frontmatter
+from skill_base.cli import main as cli_main
+from skill_base.extractor import LLMExtractor, LocalStructuredExtractor, get_extractor
+from skill_base.ingestion import ingest_video
+from skill_base.skill_io import build_skill_document, parse_skill_markdown, write_skill_folder
+from skill_base.utils import parse_yaml_frontmatter
 
 
 SAMPLE_TRANSCRIPT = """\
@@ -99,7 +99,7 @@ class TestSkillGeneration(unittest.TestCase):
         clean_env = {
             k: v
             for k, v in os.environ.items()
-            if k not in {"V2S_LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"}
+            if k not in {"SKILL_BASE_LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"}
         }
         with mock.patch.dict(os.environ, clean_env, clear=True):
             ext = get_extractor()

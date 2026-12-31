@@ -6,10 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from v2s.cli import main as cli_main
-from v2s.models import SkillDocument, SkillStep
-from v2s.skill_io import parse_skill_markdown, render_skill_markdown
-from v2s.verifier import check_command_safety, verify_skill
+from skill_base.cli import main as cli_main
+from skill_base.models import SkillDocument, SkillStep
+from skill_base.skill_io import parse_skill_markdown, render_skill_markdown
+from skill_base.verifier import check_command_safety, verify_skill
 
 
 class TestSafetyGuard(unittest.TestCase):
@@ -94,7 +94,7 @@ class TestBlindSandboxVerification(unittest.TestCase):
                         summary="Missing optional external CLI becomes partial",
                         sources=["vidVerify01@00:35"],
                         status="unverified",
-                        commands=["v2s_nonexistent_optional_tool_999 --version"],
+                        commands=["skill_base_nonexistent_optional_tool_999 --version"],
                     ),
                     SkillStep(
                         tag="EXECUTE",

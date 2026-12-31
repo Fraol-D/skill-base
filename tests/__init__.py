@@ -1,1 +1,1 @@
-"""Test suite for v2s."""
+"""Test suite for skill_base."""

@@ -2,12 +2,15 @@
   "use strict";
 
   const state = {
-    config: { mode: "local", supabase_configured: false, supabase_url: "", supabase_anon_key: "" },
+    config: { mode: "local", supabase_configured: false, supabase_url: "", supabase_anon_key: "", report_reasons: [] },
     skills: [],
     categories: [],
     activeCategory: "",
+    activeVisibility: "",
     searchQuery: "",
     activeSkill: null,
+    sharedSkill: null,
+    reportTarget: null,
     activeStepFilter: "ALL",
     activeTab: "structured",
     selectedFiles: [],
@@ -37,7 +40,10 @@
     const resp = await fetch(url, options);
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      throw new Error(data.error || `Request failed (${resp.status})`);
+      const err = new Error(data.error || `Request failed (${resp.status})`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -46,7 +52,7 @@
   // Supabase Minimal REST Client (Auth + PostgREST — zero bundler required)
   // ---------------------------------------------------------------------------
 
-  const SB_STORAGE_KEY = "v2s_supabase_session";
+  const SB_STORAGE_KEY = "skill_base_supabase_session";
 
   function loadSbSession() {
     try {
@@ -167,6 +173,7 @@
       skill_markdown: skill.skill_markdown,
       metadata: skill.metadata || {},
       visibility,
+      ymyl_flagged: Boolean(skill.ymyl_flagged),
     };
     const rows = await sbFetch("/rest/v1/skills?on_conflict=owner_id,slug", {
       method: "POST",
@@ -190,19 +197,46 @@
     return { share_url: shareUrl, remote_id: remoteId };
   }
 
+  async function sbSubmitReport(remoteSkillId, reason, details) {
+    if (!state.config.supabase_configured || !state.sbSession?.access_token || !remoteSkillId) {
+      return false;
+    }
+    await sbFetch("/rest/v1/skill_reports", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: {
+        skill_id: remoteSkillId,
+        reporter_id: state.sbSession.user.id,
+        reason,
+        details: (details || "").trim(),
+        status: "open",
+      },
+    });
+    return true;
+  }
+
   async function maybeLoadSharedPublicSkill() {
     const params = new URLSearchParams(window.location.search);
     const shareId = params.get("share");
     if (!shareId || !state.config.supabase_configured) return;
     try {
       const rows = await sbFetch(
-        `/rest/v1/skills?id=eq.${encodeURIComponent(shareId)}&visibility=eq.public&select=id,slug,category,title,description,skill_markdown,updated_at`,
+        `/rest/v1/skills?id=eq.${encodeURIComponent(shareId)}&visibility=eq.public&select=id,slug,category,title,description,skill_markdown,curator_verified,ymyl_flagged,updated_at`,
         { auth: false }
       );
       if (Array.isArray(rows) && rows.length > 0) {
         const s = rows[0];
+        state.sharedSkill = s;
         $("shared-title").textContent = s.title || s.slug;
         $("shared-meta").textContent = `Category: ${s.category} · Updated: ${s.updated_at || ""}`;
+        $("shared-curator-badge").classList.toggle("hidden", !s.curator_verified);
+        const ymylBanner = $("shared-ymyl-banner");
+        if (s.ymyl_flagged) {
+          ymylBanner.textContent = "High-Stakes (YMYL) Non-Advice Notice: This skill touches regulated medical, legal, or financial topics and is NOT professional advice.";
+          ymylBanner.classList.remove("hidden");
+        } else {
+          ymylBanner.classList.add("hidden");
+        }
         $("shared-markdown").textContent = s.skill_markdown;
         $("shared-view-panel").classList.remove("hidden");
         $("ingest-panel").classList.add("hidden");
@@ -228,7 +262,7 @@
       pill.classList.add("mode-local");
       pill.classList.remove("mode-supabase");
       label.textContent = "Local Mode";
-      if (!sessionStorage.getItem("v2s_banner_dismissed")) {
+      if (!sessionStorage.getItem("skill_base_banner_dismissed")) {
         $("local-banner").classList.remove("hidden");
       }
     }
@@ -340,6 +374,13 @@
       .map((s) => {
         const active = state.activeSkill?.slug === s.slug ? "active" : "";
         const vc = s.verification_counts || { verified: 0, partial: 0, unverified: 0 };
+        const overall = s.verification_status || "unverified";
+        const curatorBadge = s.curator_verified
+          ? `<span class="badge badge-curator-verified">★ Curator Verified</span>`
+          : "";
+        const ymylBadge = s.ymyl_flagged
+          ? `<span class="badge badge-ymyl">YMYL</span>`
+          : "";
         return `
           <button class="skill-item ${active}" data-slug="${escapeHtml(s.slug)}" type="button" role="option" aria-selected="${!!active}">
             <div class="skill-item-top">
@@ -348,6 +389,9 @@
             </div>
             <div class="skill-item-cat">${escapeHtml(s.category)}</div>
             <div class="skill-item-meta">
+              ${curatorBadge}
+              <span class="badge ${statusBadgeClass(overall)}">${escapeHtml(overall)}</span>
+              ${ymylBadge}
               <span>${s.step_count} steps</span>
               <span>${s.source_count} src</span>
               <span style="color: var(--verified-fg)">✓${vc.verified}</span>
@@ -482,6 +526,28 @@
     const visPill = $("detail-visibility-pill");
     visPill.className = `badge ${visibilityBadgeClass(skill.visibility)}`;
     visPill.textContent = visibilityLabel(skill.visibility);
+
+    $("detail-curator-badge").classList.toggle("hidden", !skill.curator_verified);
+
+    const overallStatus = skill.verification_status || "unverified";
+    const overallPill = $("detail-overall-verif");
+    overallPill.className = `badge ${statusBadgeClass(overallStatus)}`;
+    overallPill.textContent = overallStatus;
+
+    $("detail-ymyl-badge").classList.toggle("hidden", !skill.ymyl_flagged);
+    const ymylBanner = $("ymyl-warning-banner");
+    if (skill.ymyl_flagged && skill.ymyl_warning_banner) {
+      ymylBanner.textContent = skill.ymyl_warning_banner;
+      ymylBanner.classList.remove("hidden");
+    } else {
+      ymylBanner.textContent = "";
+      ymylBanner.classList.add("hidden");
+    }
+
+    $("btn-report-skill").classList.toggle("hidden", skill.visibility !== "public");
+    $("visibility-error").classList.add("hidden");
+    $("visibility-error").textContent = "";
+
     $("detail-updated").textContent = skill.updated_at ? `Updated ${skill.updated_at}` : "";
     $("detail-name").textContent = skill.name;
     $("detail-description").textContent = skill.description || "";
@@ -532,6 +598,7 @@
   async function refreshSkillList(selectSlug = null) {
     const params = new URLSearchParams();
     if (state.activeCategory) params.set("category", state.activeCategory);
+    if (state.activeVisibility) params.set("visibility", state.activeVisibility);
     if (state.searchQuery) params.set("q", state.searchQuery);
     const data = await apiJson(`/api/skills?${params.toString()}`);
     state.skills = data.skills || [];
@@ -667,6 +734,23 @@
     $("sharing-drawer").classList.add("hidden");
   }
 
+  function openReportModal(target) {
+    state.reportTarget = target;
+    $("report-target-label").textContent = `Flagging "${target.title || target.slug}" (${target.category || "public skill"})`;
+    $("report-reason").value = "inaccurate";
+    $("report-details").value = "";
+    $("report-error").classList.add("hidden");
+    $("report-error").textContent = "";
+    $("report-modal-backdrop").classList.remove("hidden");
+    $("report-modal").classList.remove("hidden");
+  }
+
+  function closeReportModal() {
+    state.reportTarget = null;
+    $("report-modal-backdrop").classList.add("hidden");
+    $("report-modal").classList.add("hidden");
+  }
+
   // ---------------------------------------------------------------------------
   // Event Wiring
   // ---------------------------------------------------------------------------
@@ -680,7 +764,7 @@
     $("btn-mode-pill").addEventListener("click", openDrawer);
     $("btn-banner-setup").addEventListener("click", openDrawer);
     $("btn-banner-dismiss").addEventListener("click", () => {
-      sessionStorage.setItem("v2s_banner_dismissed", "1");
+      sessionStorage.setItem("skill_base_banner_dismissed", "1");
       $("local-banner").classList.add("hidden");
     });
     $("btn-close-drawer").addEventListener("click", closeDrawer);
@@ -690,6 +774,15 @@
       state.searchQuery = ev.target.value;
       clearTimeout(bindEvents._st);
       bindEvents._st = setTimeout(() => refreshSkillList(), 180);
+    });
+
+    document.querySelectorAll("#visibility-filters [data-vis]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#visibility-filters [data-vis]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.activeVisibility = btn.dataset.vis || "";
+        refreshSkillList();
+      });
     });
 
     // Dropzone
@@ -750,35 +843,125 @@
       }
     });
 
-    // Visibility & Supabase Sync
+    // Visibility & Guardrails Pre-Publish Gate + Supabase Sync
     $("visibility-select").addEventListener("change", renderGroupSelect);
     $("btn-save-visibility").addEventListener("click", async () => {
       if (!state.activeSkill) return;
       const visibility = $("visibility-select").value;
       const groupId = visibility === "group" ? $("group-select").value : "";
+      const errEl = $("visibility-error");
+      errEl.classList.add("hidden");
+      errEl.textContent = "";
       try {
-        let syncInfo = { share_url: "", remote_id: state.activeSkill.remote_id || "" };
-        if (state.config.supabase_configured && state.sbSession?.access_token) {
-          syncInfo = await sbSyncSkillVisibility(state.activeSkill, visibility, groupId);
-        } else if (visibility !== "private" && state.config.supabase_configured) {
-          showToast("Saved locally. Sign in via Sharing drawer to publish to Supabase.");
-        }
-        const res = await apiJson(`/api/skills/${encodeURIComponent(state.activeSkill.slug)}/visibility`, {
+        // Run local pre-publish quality gate & YMYL checks FIRST before any remote sync
+        let res = await apiJson(`/api/skills/${encodeURIComponent(state.activeSkill.slug)}/visibility`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             visibility,
             group_id: groupId,
-            share_url: syncInfo.share_url,
-            remote_id: syncInfo.remote_id,
+            share_url: state.activeSkill.share_url || "",
+            remote_id: state.activeSkill.remote_id || "",
           }),
         });
+
+        // After passing guardrails, sync to Supabase if configured & authenticated
+        if (state.config.supabase_configured && state.sbSession?.access_token) {
+          const syncInfo = await sbSyncSkillVisibility(res.skill, visibility, groupId);
+          if (syncInfo.share_url || syncInfo.remote_id) {
+            res = await apiJson(`/api/skills/${encodeURIComponent(res.skill.slug)}/visibility`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                visibility,
+                group_id: groupId,
+                share_url: syncInfo.share_url,
+                remote_id: syncInfo.remote_id,
+              }),
+            });
+          }
+        } else if (visibility !== "private" && state.config.supabase_configured) {
+          showToast("Saved locally. Sign in via Sharing drawer to publish to Supabase.");
+        }
+
         state.activeSkill = res.skill;
         renderSkillDetail();
         await refreshSkillList(res.skill.slug);
         showToast(`Visibility updated to ${visibilityLabel(visibility)}`);
       } catch (err) {
-        showToast(`Could not update visibility: ${err.message}`);
+        // Revert selector back to saved visibility on guardrail block (HTTP 400)
+        $("visibility-select").value = state.activeSkill.visibility || "private";
+        renderGroupSelect();
+        const details = Array.isArray(err.data?.errors) && err.data.errors.length
+          ? err.data.errors.join(" ")
+          : err.message;
+        errEl.textContent = details;
+        errEl.classList.remove("hidden");
+        showToast(`Blocked: ${details}`);
+      }
+    });
+
+    // Report / Flag modal & submission (Supabase or local preview/mock fallback)
+    $("btn-report-skill").addEventListener("click", () => {
+      if (!state.activeSkill) return;
+      openReportModal({
+        slug: state.activeSkill.slug,
+        title: state.activeSkill.name,
+        category: state.activeSkill.category,
+        remote_id: state.activeSkill.remote_id || "",
+        isLocal: true,
+      });
+    });
+    $("btn-report-shared").addEventListener("click", () => {
+      if (!state.sharedSkill) return;
+      openReportModal({
+        slug: state.sharedSkill.slug,
+        title: state.sharedSkill.title || state.sharedSkill.slug,
+        category: state.sharedSkill.category,
+        remote_id: state.sharedSkill.id || "",
+        isLocal: false,
+      });
+    });
+    $("btn-close-report").addEventListener("click", closeReportModal);
+    $("btn-cancel-report").addEventListener("click", closeReportModal);
+    $("report-modal-backdrop").addEventListener("click", closeReportModal);
+
+    $("report-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const target = state.reportTarget;
+      if (!target) return;
+      const reason = $("report-reason").value;
+      const details = $("report-details").value.trim();
+      const errEl = $("report-error");
+      errEl.classList.add("hidden");
+      errEl.textContent = "";
+
+      try {
+        let submittedRemote = false;
+        if (state.config.supabase_configured && state.sbSession?.access_token && target.remote_id) {
+          submittedRemote = await sbSubmitReport(target.remote_id, reason, details);
+        }
+
+        if (target.isLocal) {
+          const res = await apiJson(`/api/skills/${encodeURIComponent(target.slug)}/report`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              reason,
+              details,
+              reporter: state.sbSession?.user?.email || "local-user",
+            }),
+          });
+          showToast(submittedRemote ? "Report submitted to Supabase moderation queue." : (res.message || "Report recorded."));
+        } else if (submittedRemote) {
+          showToast("Report submitted to Supabase moderation queue.");
+        } else {
+          throw new Error("Sign in via the Sharing drawer to report a remote Supabase skill.");
+        }
+        closeReportModal();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
       }
     });
 

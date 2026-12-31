@@ -8,8 +8,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from v2s.cli import main as cli_main
-from v2s.library import ingest_into_library
+from skill_base.cli import main as cli_main
+from skill_base.library import ingest_into_library
 
 
 SAMPLE_TRANSCRIPT = """\

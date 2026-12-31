@@ -1,10 +1,10 @@
-"""Tests for v2s.guardrails — all 4 MVP public quality-filtering guardrails."""
+"""Tests for skill_base.guardrails — all 4 MVP public quality-filtering guardrails."""
 
 from __future__ import annotations
 
 import pytest
 
-from v2s.guardrails import (
+from skill_base.guardrails import (
     DEFAULT_VISIBILITY,
     MAX_REPORT_DETAILS_LENGTH,
     REPORT_REASONS,
@@ -20,7 +20,7 @@ from v2s.guardrails import (
     validate_report_payload,
     verification_rank_key,
 )
-from v2s.models import SkillDocument, SkillStep
+from skill_base.models import SkillDocument, SkillStep
 
 
 def _sample_valid_skill(**overrides: object) -> dict[str, object]:

@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>skill-base (v2s) — Canonical Skill Library</title>
+  <title>skill-base — Canonical Skill Library</title>
   <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">v2s</div>
+      <div class="brand-mark">sb</div>
       <div>
         <div class="brand-title">skill-base</div>
         <div class="brand-sub">Canonical <code>SKILL.md</code> Library</div>
@@ -42,6 +42,12 @@
     <aside class="sidebar">
       <div class="sidebar-header">
         <input id="search-input" class="input" type="search" placeholder="Search skills, steps, commands..." autocomplete="off" />
+        <div id="visibility-filters" class="chip-row" aria-label="Filter by visibility">
+          <button class="chip active" data-vis="" type="button">All</button>
+          <button class="chip" data-vis="public" type="button">Public Discovery</button>
+          <button class="chip" data-vis="private" type="button">Private</button>
+          <button class="chip" data-vis="group" type="button">Group</button>
+        </div>
         <div id="category-filters" class="chip-row"></div>
       </div>
       <div id="skill-list" class="skill-list" role="listbox" aria-label="Skills"></div>
@@ -53,15 +59,20 @@
       <section id="shared-view-panel" class="card hidden">
         <div class="card-header">
           <div>
-            <span class="badge badge-public">Public Shared Skill</span>
+            <div class="detail-meta-row">
+              <span class="badge badge-public">Public Shared Skill</span>
+              <span id="shared-curator-badge" class="badge badge-curator-verified hidden">★ Curator Verified</span>
+            </div>
             <h2 id="shared-title" class="skill-heading"></h2>
             <p id="shared-meta" class="muted"></p>
           </div>
           <div class="btn-group">
             <button id="btn-copy-shared" class="btn btn-secondary btn-sm" type="button">Copy SKILL.md</button>
+            <button id="btn-report-shared" class="btn btn-danger-ghost btn-sm" type="button">⚑ Report / Flag</button>
             <button id="btn-close-shared" class="btn btn-ghost btn-sm" type="button">Back to Local Library</button>
           </div>
         </div>
+        <div id="shared-ymyl-banner" class="alert alert-ymyl hidden" role="alert"></div>
         <pre id="shared-markdown" class="code-block"></pre>
       </section>
 
@@ -143,6 +154,9 @@
               <div class="detail-meta-row">
                 <span id="detail-category" class="badge badge-cat"></span>
                 <span id="detail-visibility-pill" class="badge"></span>
+                <span id="detail-curator-badge" class="badge badge-curator-verified hidden">★ Curator Verified</span>
+                <span id="detail-overall-verif" class="badge"></span>
+                <span id="detail-ymyl-badge" class="badge badge-ymyl hidden">YMYL Notice</span>
                 <span id="detail-updated" class="muted small"></span>
               </div>
               <h1 id="detail-name" class="skill-heading"></h1>
@@ -155,8 +169,12 @@
               <a id="btn-export-zip" class="btn btn-secondary btn-sm" href="#">Export .zip</a>
               <a id="btn-package-gh" class="btn btn-accent btn-sm" href="#">Package for GitHub</a>
               <button id="btn-verify-skill" class="btn btn-ghost btn-sm" type="button">Verify</button>
+              <button id="btn-report-skill" class="btn btn-danger-ghost btn-sm hidden" type="button">⚑ Report / Flag</button>
             </div>
           </div>
+
+          <!-- High-Stakes YMYL Non-Advice Warning Banner (Private / Group use) -->
+          <div id="ymyl-warning-banner" class="alert alert-ymyl hidden" role="alert"></div>
 
           <!-- Visibility & Sharing Control Strip -->
           <div class="visibility-bar">
@@ -175,6 +193,7 @@
               <button id="btn-copy-share-link" class="btn btn-ghost btn-xs" type="button">Copy Link</button>
             </div>
           </div>
+          <div id="visibility-error" class="alert alert-error hidden" role="alert"></div>
 
           <!-- Sources & Verification Summary Strip -->
           <div class="stats-strip">
@@ -243,13 +262,13 @@
       <ol class="setup-steps small">
         <li>Create a free Supabase project and run <code>supabase/schema.sql</code> in the SQL Editor.</li>
         <li>Copy <code>.env.example</code> to <code>.env</code> and set <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code>.</li>
-        <li>Restart <code>python -m v2s serve</code> to unlock sign-in, public profile links, and invite-only groups.</li>
+        <li>Restart <code>python -m skill_base serve</code> to unlock sign-in, public profile links, and invite-only groups.</li>
       </ol>
 
       <h4>Zero-Cloud Fallback</h4>
       <p class="muted small">
         Click <strong>Package for GitHub</strong> on any skill (or run
-        <code>python -m v2s package &lt;category&gt; --out skill.zip</code>) to generate a ready-to-push bundle
+        <code>python -m skill_base package &lt;category&gt; --out skill.zip</code>) to generate a ready-to-push bundle
         compatible with Claude Code, Cursor, and Codex.
       </p>
     </div>
@@ -302,6 +321,37 @@
       </div>
     </div>
   </aside>
+
+  <!-- Report / Flag Moderation Modal -->
+  <div id="report-modal-backdrop" class="drawer-backdrop hidden"></div>
+  <div id="report-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+    <div class="drawer-header">
+      <h2 id="report-modal-title">Report / Flag Public Skill</h2>
+      <button id="btn-close-report" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+    </div>
+    <p id="report-target-label" class="muted small"></p>
+    <form id="report-form" class="stack">
+      <label class="field">
+        <span class="field-label">Reason <span class="req">*</span></span>
+        <select id="report-reason" class="input" required>
+          <option value="inaccurate">Inaccurate or misleading steps</option>
+          <option value="unsafe_or_ymyl">Unsafe or regulated medical/legal/financial (YMYL)</option>
+          <option value="spam_or_duplicate">Spam or near-duplicate of an existing canonical skill</option>
+          <option value="broken_steps">Broken commands or missing provenance</option>
+          <option value="other">Other quality issue</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="field-label">Details (optional, max 2000 chars)</span>
+        <textarea id="report-details" class="input textarea" rows="4" maxlength="2000" placeholder="Describe what is inaccurate, unsafe, or duplicate..."></textarea>
+      </label>
+      <div id="report-error" class="alert alert-error hidden"></div>
+      <div class="btn-group">
+        <button id="btn-submit-report" class="btn btn-primary btn-sm" type="submit">Submit Report</button>
+        <button id="btn-cancel-report" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+      </div>
+    </form>
+  </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

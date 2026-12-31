@@ -25,8 +25,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Sequence
 
-from v2s.models import IngestedVideo, Keyframe, TranscriptSegment, VideoMetadata
-from v2s.utils import parse_timestamp, slugify, utc_now_iso
+from skill_base.models import IngestedVideo, Keyframe, TranscriptSegment, VideoMetadata
+from skill_base.utils import parse_timestamp, slugify, utc_now_iso
 
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -298,7 +298,7 @@ def fetch_youtube_metadata_and_captions(
 
             # Download captions via yt-dlp into an isolated temp directory
             sub_target = _select_yt_dlp_subtitle_target(info) if info else None
-            with tempfile.TemporaryDirectory(prefix="v2s-subs-") as sub_dir:
+            with tempfile.TemporaryDirectory(prefix="skill-base-subs-") as sub_dir:
                 sub_dir_path = Path(sub_dir)
                 sub_cmd = [
                     *yt_dlp_cmd,
@@ -875,10 +875,10 @@ def ingest_video(
                     dl_dir = (
                         Path(video_download_dir)
                         if video_download_dir is not None
-                        else Path(tempfile.mkdtemp(prefix=f"v2s-video-{video_id}-"))
+                        else Path(tempfile.mkdtemp(prefix=f"skill-base-video-{video_id}-"))
                     )
                 else:
-                    downloaded_temp_dir = Path(tempfile.mkdtemp(prefix=f"v2s-dl-{video_id}-"))
+                    downloaded_temp_dir = Path(tempfile.mkdtemp(prefix=f"skill-base-dl-{video_id}-"))
                     dl_dir = downloaded_temp_dir
 
                 dl_path, dl_warns = download_youtube_video(
@@ -897,7 +897,7 @@ def ingest_video(
             kf_out = (
                 Path(keyframes_dir)
                 if keyframes_dir is not None
-                else Path(tempfile.mkdtemp(prefix=f"v2s-kf-{video_id}-"))
+                else Path(tempfile.mkdtemp(prefix=f"skill-base-kf-{video_id}-"))
             )
             keyframes, kf_warns = extract_keyframes(
                 resolved_video,
