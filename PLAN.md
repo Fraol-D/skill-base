@@ -9,7 +9,7 @@ Living build plan for converting educational YouTube videos into categorized, ca
 | Cycle 1 | Phase 1: Video Ingestion Pipeline | done | YouTube URL/ID + oEmbed/watch-page/yt-dlp fallback, JSON/VTT/SRT/txt transcripts, ffmpeg keyframes, 7 tests passing |
 | Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | done | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, topic `references/`, local + pluggable LLM extractors |
 | Cycle 1 | Phase 3: Blind Sandbox Verification | done | Fresh blind verifier (`v2s/verifier.py`) reading only `SKILL.md`, isolated temp sandbox, safety guard, badge write-back, 4 tests passing |
-| Cycle 1 | Phase 4: Canonical Skill Merging | in progress | Merge new videos into existing canonical category skills without duplicates |
+| Cycle 1 | Phase 4: Canonical Skill Merging | done | `v2s/merger.py` + `v2s/cli.py` merging & deduplication preserving provenance; 16/16 pytest passing; live YouTube smoke test fetched metadata via pure-Python fallback (captions blocked without `yt-dlp`, valid `SKILL.md` written) |
 | Cycle 2 | Provenance-Based Conflict Resolution | deferred | Out of scope for Cycle 1 |
 | Cycle 2 | Cross-Skill Graph & Execution Feedback Loop | deferred | Out of scope for Cycle 1 |
 
@@ -41,11 +41,11 @@ Status values: `not started` | `in progress` | `done` | `blocked`
 - [x] Automated tests proving safe steps become `verified` and unsafe/hand-off/decide steps are flagged `unverified`/`partial`
 
 ### Phase 4: Canonical Skill Merging & End-to-End Verification
-- [ ] Merge a second video in the same canonical category into the existing skill folder (no duplicate `SKILL.md` per video)
-- [ ] Deduplicate identical/overlapping steps while preserving all source timestamps and updating `metadata.sources` + topic `references/`
-- [ ] End-to-end automated test suite covering Phases 1–4
-- [ ] Live YouTube smoke test (if `yt-dlp`/`ffmpeg` and network are available) or clearly documented local fixture verification
-- [ ] Concise `README.md` with architecture, CLI usage, dependencies, and test instructions
+- [x] Merge a second video in the same canonical category into the existing skill folder (no duplicate `SKILL.md` per video)
+- [x] Deduplicate identical/overlapping steps while preserving all source timestamps and updating `metadata.sources` + topic `references/`
+- [x] End-to-end automated test suite covering Phases 1–4
+- [x] Live YouTube smoke test (if `yt-dlp`/`ffmpeg` and network are available) or clearly documented local fixture verification
+- [x] Concise `README.md` with architecture, CLI usage, dependencies, and test instructions
 
 ---
 
