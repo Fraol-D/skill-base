@@ -6,7 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from v2s.extractor import get_extractor
 from v2s.ingestion import ingest_video
+from v2s.skill_io import build_skill_document, parse_skill_markdown, write_skill_folder
 from v2s.utils import category_to_slug, format_timestamp, normalize_category
 
 
@@ -98,9 +100,15 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         keyframes_dir=keyframes_dir if args.local_video else None,
     )
 
+    extractor = get_extractor()
+    steps = extractor.extract(ingested, category)
+    doc = build_skill_document(ingested, category, steps)
+    skill_md_path = write_skill_folder(skill_dir, doc, ingested=ingested)
+
     print(f"Ingested: {ingested.metadata.title} ({ingested.metadata.video_id})")
-    print(f"Category: {category} -> {skill_dir}")
+    print(f"Skill written: {skill_md_path}")
     print(
+        f"Category: {category} | Steps: {len(doc.steps)} | "
         f"Transcript segments: {len(ingested.transcript)} | Keyframes: {len(ingested.keyframes)}"
     )
     if ingested.keyframes:
@@ -126,7 +134,10 @@ def _cmd_list(args: argparse.Namespace) -> int:
         print(f"No skills found in {lib}")
         return 0
     for skill_md in found:
-        print(f"- {skill_md.parent.name} ({skill_md})")
+        doc = parse_skill_markdown(skill_md.read_text(encoding="utf-8"))
+        print(
+            f"- {doc.name} | category={doc.category} | sources={len(doc.sources)} | steps={len(doc.steps)} | {skill_md}"
+        )
     return 0
 
 

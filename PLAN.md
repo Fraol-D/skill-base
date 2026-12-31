@@ -7,7 +7,7 @@ Living build plan for converting educational YouTube videos into categorized, ca
 | Cycle | Phase | Status | Notes |
 | --- | --- | --- | --- |
 | Cycle 1 | Phase 1: Video Ingestion Pipeline | done | YouTube URL/ID + oEmbed/watch-page/yt-dlp fallback, JSON/VTT/SRT/txt transcripts, ffmpeg keyframes, 7 tests passing |
-| Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | in progress | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, `references/` |
+| Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | done | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, topic `references/`, local + pluggable LLM extractors |
 | Cycle 1 | Phase 3: Blind Sandbox Verification | not started | Fresh verifier reading only `SKILL.md`, isolated temp sandbox, `verified`/`partial`/`unverified` badges |
 | Cycle 1 | Phase 4: Canonical Skill Merging | not started | Merge new videos into existing canonical category skills without duplicates |
 | Cycle 2 | Provenance-Based Conflict Resolution | deferred | Out of scope for Cycle 1 |
@@ -26,12 +26,12 @@ Status values: `not started` | `in progress` | `done` | `blocked`
 - [x] Unit tests for ingestion and fallback handling
 
 ### Phase 2: Canonical `SKILL.md` Generation (`agentskills.io` spec)
-- [ ] Generate valid `agentskills.io` skill folder (`SKILL.md` + topic-based `references/`)
-- [ ] YAML frontmatter with `name`, `description`, and `metadata` holding category hierarchy (`category`), `sources` (video URLs, titles, dates), and `updated_at`
-- [ ] Thin `SKILL.md` index with structured steps tagged `[EXECUTE]`, `[HAND OFF]`, or `[DECIDE]`
-- [ ] Exact timestamp provenance on every step (`[source: <video_id>@MM:SS]`)
-- [ ] Topic-based `references/` files for deeper details, keyframe notes, and transcripts
-- [ ] Pluggable LLM extractor (env-configured) + deterministic local structured extractor (zero paid API keys required)
+- [x] Generate valid `agentskills.io` skill folder (`SKILL.md` + topic-based `references/`)
+- [x] YAML frontmatter with `name`, `description`, and `metadata` holding category hierarchy (`category`), `sources` (video URLs, titles, dates), and `updated_at`
+- [x] Thin `SKILL.md` index with structured steps tagged `[EXECUTE]`, `[HAND OFF]`, or `[DECIDE]`
+- [x] Exact timestamp provenance on every step (`[source: <video_id>@MM:SS]`)
+- [x] Topic-based `references/` files for deeper details, keyframe notes, and transcripts
+- [x] Pluggable LLM extractor (env-configured) + deterministic local structured extractor (zero paid API keys required)
 
 ### Phase 3: Blind Sandbox Verification
 - [ ] Fresh verifier module that reads ONLY the generated `SKILL.md` (zero access to video, transcript, or source files)
