@@ -6,7 +6,7 @@ Living build plan for converting educational YouTube videos into categorized, ca
 
 | Cycle | Phase | Status | Notes |
 | --- | --- | --- | --- |
-| Cycle 1 | Phase 1: Video Ingestion Pipeline | in progress | YouTube URL -> metadata, transcript, keyframes + local fixture fallback |
+| Cycle 1 | Phase 1: Video Ingestion Pipeline | done | YouTube URL/ID + oEmbed/watch-page/yt-dlp fallback, JSON/VTT/SRT/txt transcripts, ffmpeg keyframes, 7 tests passing |
 | Cycle 1 | Phase 2: Canonical `SKILL.md` Generation | not started | `agentskills.io` frontmatter, `metadata.category`, step tags, timestamp provenance, `references/` |
 | Cycle 1 | Phase 3: Blind Sandbox Verification | not started | Fresh verifier reading only `SKILL.md`, isolated temp sandbox, `verified`/`partial`/`unverified` badges |
 | Cycle 1 | Phase 4: Canonical Skill Merging | not started | Merge new videos into existing canonical category skills without duplicates |
@@ -20,10 +20,10 @@ Status values: `not started` | `in progress` | `done` | `blocked`
 ## Cycle 1 — Prototype Core (Current Scope)
 
 ### Phase 1: Video Ingestion Pipeline
-- [ ] CLI entrypoint (`py -3.13 -m v2s ingest <youtube-url> --category <cat> [--library <dir>]`) with `--local-video` and `--transcript-file` offline fallbacks
-- [ ] Fetch video metadata (ID, title, URL, upload date, channel) and transcript (`yt-dlp` / captions / clean fallback)
-- [ ] Extract screen keyframes with timestamps (`ffmpeg` scene-change/settled frame extraction, degrading gracefully if `ffmpeg`/`yt-dlp` is missing)
-- [ ] Unit tests for ingestion and fallback handling
+- [x] CLI entrypoint (`py -3.13 -m v2s ingest <youtube-url> --category <cat> [--library <dir>]`) with `--local-video` and `--transcript-file` offline fallbacks
+- [x] Fetch video metadata (ID, title, URL, upload date, channel) and transcript (`yt-dlp` / captions / clean fallback)
+- [x] Extract screen keyframes with timestamps (`ffmpeg` scene-change/settled frame extraction, degrading gracefully if `ffmpeg`/`yt-dlp` is missing)
+- [x] Unit tests for ingestion and fallback handling
 
 ### Phase 2: Canonical `SKILL.md` Generation (`agentskills.io` spec)
 - [ ] Generate valid `agentskills.io` skill folder (`SKILL.md` + topic-based `references/`)
