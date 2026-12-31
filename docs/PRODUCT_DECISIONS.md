@@ -63,6 +63,12 @@ This document records the canonical product decisions, research basis, MVP scope
   3. **`group`** — invite-only private hubs for friends, study groups, or teams (doubles as the technical foundation for future paid team hubs).
 - **Basis:** Free-tier Supabase Auth + RLS gives secure private/public/group sharing with minimal code and no custom backend infrastructure to host.
 
+### Split Production Deployment Architecture `[Locked Decision · Dec 31, 2026]`
+- **Decision:** Deploy the hosted web app using a split Render + Vercel architecture:
+  1. **Backend API on Render:** Python API + `yt-dlp` + `ffmpeg` deployed on Render as a free-tier Docker web service (`skill-base-api`, service ID `srv-dcr4pf6gekts738qnik0`, live URL `https://skill-base-api.onrender.com`) with `/healthz` health checks and configurable CORS (`CORS_ALLOWED_ORIGINS`).
+  2. **Frontend Static Web UI on Vercel:** `skill_base/web/` deployed on Vercel (project `skill-base`, team `fraol-demisses-projects`, root directory `skill_base/web`) with `skill_base/web/vercel.json` rewriting `/api/:path*` and `/healthz` to `https://skill-base-api.onrender.com`.
+- **Basis:** Dec 31, 2026 voice call approval — split setup chosen because Vercel serverless lacks `ffmpeg`/persistent disk and enforces short execution timeouts, whereas Render Docker runs `yt-dlp` + `ffmpeg` cleanly while Vercel serves the static frontend globally with zero CORS friction via same-origin rewrites.
+
 ---
 
 ## 3. Public Quality Filtering: Research Findings & Decided Guardrails

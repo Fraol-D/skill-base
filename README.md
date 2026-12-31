@@ -22,7 +22,8 @@ Zero third-party Python runtime dependencies (Python 3.13 stdlib-first); all mod
 | `skill_base/merger.py` | **Phase 4**: Canonical category skill merging (`merge_skill_documents`) that deduplicates identical/overlapping steps while preserving all `[source: <video_id>@MM:SS]` provenance |
 | `skill_base/guardrails.py` | All 4 MVP public quality-filtering guardrails: private-by-default & verification-first ranking, deterministic YMYL (medical/legal/financial) guardrail, pre-publish quality & duplicate gate, and moderation report payload validation |
 | `skill_base/library.py` | Shared library browser, search, visibility + pre-publish enforcement (`private`/`public`/`group`), local moderation report logging, path-safe reference reader, and ingest orchestration |
-| `skill_base/server.py`, `skill_base/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`) with Public Discovery ranking, `Curator Verified` badges, YMYL non-advice banners, and Report/Flag modal |
+| `skill_base/server.py`, `skill_base/web/` | Lean stdlib `ThreadingHTTPServer` + responsive single-page Web UI (`index.html`, `app.css`, `app.js`, `vercel.json`) with `/healthz`, configurable CORS, Public Discovery ranking, `Curator Verified` badges, YMYL non-advice banners, and Report/Flag modal |
+| `Dockerfile`, `.dockerignore` | Render-ready Docker image bundling Python 3.13, `yt-dlp`, and `ffmpeg` for hosted API execution |
 | `skill_base/packager.py` | One-command GitHub packaging fallback (folder or `.zip` bundle with `SKILL.md`, `references/`, `README.md`, `.gitignore`, `LICENSE`, `skill-package.json`) |
 | `skill_base/mcp_server.py` | Lightweight stdlib JSON-RPC 2.0 MCP server over stdio (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference`) |
 | `supabase/schema.sql`, `.env.example` | Complete idempotent Supabase free-tier schema (`profiles`, `skills` with `curator_verified` & `ymyl_flagged` + curator trigger/RLS guard, `groups`, `group_members`, `group_skills`, `skill_reports`) with strict Row-Level Security (RLS) |
@@ -126,6 +127,22 @@ skills/<category-slug>/
 - **`ffmpeg`** (on `PATH`): enables scene-change/interval keyframe extraction; degrades gracefully if absent.
 - **Optional LLM extractor env vars** (defaults to deterministic local extraction): `SKILL_BASE_LLM_API_KEY` (with optional `SKILL_BASE_LLM_PROVIDER`, `SKILL_BASE_LLM_MODEL`, `SKILL_BASE_LLM_BASE_URL`), `OPENAI_API_KEY`, or `GEMINI_API_KEY`.
 - **Optional Supabase sharing env vars**: `SUPABASE_URL`, `SUPABASE_ANON_KEY`.
+- **Optional hosted deployment env vars**: `PORT` (defaults to `8765`), `SKILL_BASE_LIBRARY` (defaults to `/tmp/skill-base-library` in Docker), `CORS_ALLOWED_ORIGINS` (comma-separated origin allowlist; defaults to `*`).
+
+## Production Deployment (Render Backend + Vercel Frontend)
+
+`skill-base` runs in production using a split architecture (chosen because `yt-dlp` + `ffmpeg` require a Docker container without serverless timeouts):
+
+- **Backend API (Render Docker Web Service):**
+  - Service: `skill-base-api` (`srv-dcr4pf6gekts738qnik0`) built from root [`Dockerfile`](Dockerfile)
+  - Live URL: `https://skill-base-api.onrender.com`
+  - Health check: `GET https://skill-base-api.onrender.com/healthz` (`200 {"status": "ok"}`)
+- **Frontend Static Web UI (Vercel):**
+  - Project: `skill-base` (team `fraol-demisses-projects`)
+  - Root directory: `skill_base/web`
+  - Rewrites ([`skill_base/web/vercel.json`](skill_base/web/vercel.json)): proxies `/api/*` (`/api/:path*`) and `/healthz` directly to `https://skill-base-api.onrender.com`.
+
+All local run instructions (`python -m skill_base serve`, `ingest`, `verify`, `list`, `package`, `mcp`) continue to work 100% offline without any cloud deployment.
 
 ## Running Tests
 

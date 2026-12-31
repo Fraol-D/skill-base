@@ -215,3 +215,27 @@ def test_dockerfile_and_dockerignore_exist_with_expected_content() -> None:
         "*.egg-info",
     ):
         assert expected in di_lines
+
+
+def test_vercel_json_exists_and_rewrites_to_render_backend() -> None:
+    vercel_config_path = REPO_ROOT / "skill_base" / "web" / "vercel.json"
+    assert vercel_config_path.is_file()
+
+    config = json.loads(vercel_config_path.read_text(encoding="utf-8"))
+    assert isinstance(config, dict)
+    rewrites = config.get("rewrites")
+    assert isinstance(rewrites, list)
+
+    rewrite_map = {
+        entry["source"]: entry["destination"]
+        for entry in rewrites
+        if isinstance(entry, dict) and "source" in entry and "destination" in entry
+    }
+    assert (
+        rewrite_map.get("/api/:path*")
+        == "https://skill-base-api.onrender.com/api/:path*"
+    )
+    assert (
+        rewrite_map.get("/healthz")
+        == "https://skill-base-api.onrender.com/healthz"
+    )

@@ -16,12 +16,13 @@
 - **2026-12-31 — Lean Web UI (`skill_base serve`), Minimal Supabase Sharing, GitHub Packaging Fallback (`skill_base package`) & Stdio MCP Server (`skill_base mcp`):** Zero-dependency stdlib HTTP server + responsive SPA, one-command GitHub zip/folder packaging, JSON-RPC 2.0 stdio MCP server (`list_skills`, `search_skills`, `get_skill`, `get_skill_reference` with path-traversal protection), and unified `supabase/schema.sql` with strict RLS.
 - **2026-12-31 — All 4 Quality-Filtering Guardrails Wired End-to-End:** Integrated `skill_base/guardrails.py` into `skill_base/library.py`, `skill_base/server.py`, `skill_base/web/`, and unified `supabase/schema.sql` (private-by-default visibility, `curator_verified` -> `verified` -> `partial` -> `unverified` public ranking with **Curator Verified** badge, YMYL public hard-block HTTP 400 + private/group non-advice warning banner, deterministic pre-publish gate & same-category duplicate block, `POST /api/skills/<id>/report` + Report/Flag UI + `public.skill_reports` RLS & curator trigger guard).
 - **2026-12-31 — Package Rename (`skill_base`) & Docs Finalization:** Cleanly renamed Python package & CLI to `skill_base`, moved `PLAN.md` -> `docs/PLAN.md`, applied the 6-state decision taxonomy to `docs/PRODUCT_DECISIONS.md`, updated `README.md` & `STATUS.md`, and verified full `pytest -v` pass.
+- **2026-12-31 — Split Production Deployment (Render Backend + Vercel Frontend Config):** Deployed Dockerized Python API + `yt-dlp` + `ffmpeg` backend to Render (`skill-base-api`, `srv-dcr4pf6gekts738qnik0`, live at `https://skill-base-api.onrender.com`, verified HTTP 200 on `/healthz` and `/api/skills`), and added `skill_base/web/vercel.json` for Vercel project `skill-base` (root directory `skill_base/web`, rewriting `/api/:path*` and `/healthz` to `https://skill-base-api.onrender.com`).
 
 ---
 
 ## 2. In Progress
 
-- *Idle / none — all planned Cycle 1 + MVP integration tasks are complete on `main`.*
+- *Idle / none — Cycle 1, MVP integration, and split Render/Vercel deployment wiring are complete on `main`.*
 
 ---
 

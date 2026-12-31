@@ -9,3 +9,4 @@ build/
 .live_smoke/
 .env
 .env.local
+.vercel
