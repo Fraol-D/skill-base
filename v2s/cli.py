@@ -1,4 +1,4 @@
-"""CLI entrypoint for v2s: ingest, verify, list."""
+"""CLI entrypoint for v2s: ingest, verify, list, serve, package, mcp."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import argparse
 import sys
 from pathlib import Path
 
-from v2s.extractor import get_extractor
-from v2s.ingestion import ingest_video
-from v2s.merger import merge_skill_documents
-from v2s.skill_io import build_skill_document, parse_skill_markdown, write_skill_folder
-from v2s.utils import category_to_slug, format_timestamp, normalize_category
+from v2s.library import ingest_into_library
+from v2s.mcp_server import run_mcp_server
+from v2s.packager import package_skill_for_github
+from v2s.server import run_server
+from v2s.skill_io import parse_skill_markdown
+from v2s.utils import format_timestamp
 from v2s.verifier import format_verification_report, verify_skill
 
 
@@ -89,51 +90,82 @@ def build_parser() -> argparse.ArgumentParser:
         help="Root directory for skill folders (default: ./skills)",
     )
 
+    # serve (Lean Web UI)
+    p_serve = sub.add_parser(
+        "serve",
+        help="Launch the lean local Web UI for ingesting, viewing, exporting, and sharing skills.",
+    )
+    p_serve.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host interface to bind (default: 127.0.0.1)",
+    )
+    p_serve.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port to listen on (default: 8765)",
+    )
+    p_serve.add_argument(
+        "--library",
+        default="skills",
+        help="Root directory for skill folders (default: ./skills)",
+    )
+
+    # package (One-command GitHub Packaging Fallback)
+    p_package = sub.add_parser(
+        "package",
+        help="Package a canonical skill into a ready-to-push GitHub folder or .zip bundle.",
+    )
+    p_package.add_argument(
+        "skill",
+        help="Skill slug, category (e.g. devops/git), or path to a skill folder",
+    )
+    p_package.add_argument(
+        "--out",
+        required=True,
+        help="Output directory path or .zip archive path",
+    )
+    p_package.add_argument(
+        "--library",
+        default="skills",
+        help="Root directory for skill folders (default: ./skills)",
+    )
+
+    # mcp (Lightweight Stdio MCP Server)
+    p_mcp = sub.add_parser(
+        "mcp",
+        help="Start the lightweight stdio MCP JSON-RPC 2.0 server for agent skill discovery.",
+    )
+    p_mcp.add_argument(
+        "--library",
+        default="skills",
+        help="Root directory for skill folders (default: ./skills)",
+    )
+
     return parser
 
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
-    category = normalize_category(args.category)
-    slug = category_to_slug(category)
-    skill_dir = Path(args.library) / slug
-    skill_md_path = skill_dir / "SKILL.md"
-
-    # Keep keyframes organized per video_id so merging multiple videos never overwrites frames
-    from v2s.ingestion import extract_video_id
-
-    vid_preview, _ = extract_video_id(args.source)
-    keyframes_dir = skill_dir / "references" / "keyframes" / vid_preview
-
-    ingested = ingest_video(
+    result = ingest_into_library(
         args.source,
+        args.category,
+        args.library,
         local_video=args.local_video,
         transcript_file=args.transcript_file,
         title=args.title,
         published_at=args.published_at,
-        keyframes_dir=keyframes_dir,
+        verify=args.verify,
         keep_video=args.keep_video,
-        video_download_dir=(skill_dir / "videos") if args.keep_video else None,
     )
+    ingested = result.ingested
+    final_doc = result.document
 
-    extractor = get_extractor()
-    steps = extractor.extract(ingested, category)
-    incoming_doc = build_skill_document(ingested, category, steps)
-
-    merged = False
-    if skill_md_path.exists():
-        existing_doc = parse_skill_markdown(skill_md_path.read_text(encoding="utf-8"))
-        final_doc = merge_skill_documents(existing_doc, incoming_doc)
-        merged = True
-    else:
-        final_doc = incoming_doc
-
-    skill_md_path = write_skill_folder(skill_dir, final_doc, ingested=ingested)
-
-    action = "Merged into canonical skill" if merged else "Created canonical skill"
+    action = "Merged into canonical skill" if result.merged else "Created canonical skill"
     print(f"Ingested: {ingested.metadata.title} ({ingested.metadata.video_id})")
-    print(f"{action}: {skill_md_path}")
+    print(f"{action}: {result.skill_md_path}")
     print(
-        f"Category: {category} | Sources: {len(final_doc.sources)} | Steps: {len(final_doc.steps)} | "
+        f"Category: {final_doc.category} | Sources: {len(final_doc.sources)} | Steps: {len(final_doc.steps)} | "
         f"Transcript segments: {len(ingested.transcript)} | Keyframes: {len(ingested.keyframes)}"
     )
     if ingested.keyframes:
@@ -146,10 +178,9 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     for w in ingested.warnings:
         print(f"  [warn] {w}", file=sys.stderr)
 
-    if args.verify:
-        report = verify_skill(skill_md_path)
+    if result.verification_report is not None:
         print()
-        print(format_verification_report(report))
+        print(format_verification_report(result.verification_report))
     return 0
 
 
@@ -174,10 +205,37 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return 0
     for skill_md in found:
         doc = parse_skill_markdown(skill_md.read_text(encoding="utf-8"))
+        vis = doc.extra_metadata.get("visibility", "private")
         print(
-            f"- {doc.name} | category={doc.category} | sources={len(doc.sources)} | steps={len(doc.steps)} | {skill_md}"
+            f"- {doc.name} | category={doc.category} | visibility={vis} | "
+            f"sources={len(doc.sources)} | steps={len(doc.steps)} | {skill_md}"
         )
     return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    return run_server(host=args.host, port=args.port, library_dir=args.library)
+
+
+def _cmd_package(args: argparse.Namespace) -> int:
+    try:
+        doc, written_path, files = package_skill_for_github(
+            args.skill,
+            args.out,
+            library_dir=args.library,
+        )
+    except (FileNotFoundError, PermissionError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    kind = "zip archive" if written_path.suffix.lower() == ".zip" else "directory"
+    print(f"Packaged canonical skill '{doc.name}' ({doc.category}) -> {written_path} ({kind})")
+    print(f"Included {len(files)} file(s): {', '.join(files)}")
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    return run_mcp_server(library_dir=args.library)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,4 +247,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_verify(args)
     if args.command == "list":
         return _cmd_list(args)
+    if args.command == "serve":
+        return _cmd_serve(args)
+    if args.command == "package":
+        return _cmd_package(args)
+    if args.command == "mcp":
+        return _cmd_mcp(args)
     return 2

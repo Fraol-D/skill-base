@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>skill-base (v2s) — Canonical Skill Library</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">v2s</div>
+      <div>
+        <div class="brand-title">skill-base</div>
+        <div class="brand-sub">Canonical <code>SKILL.md</code> Library</div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-open-ingest" class="btn btn-primary" type="button">+ Ingest &amp; Merge</button>
+      <button id="btn-mode-pill" class="mode-pill mode-local" type="button" title="Configure optional Supabase sharing">
+        <span class="dot"></span>
+        <span id="mode-label">Local Mode</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Non-intrusive Local Mode setup banner (dismissible) -->
+  <div id="local-banner" class="local-banner hidden">
+    <span>
+      Running in <strong>Local Mode</strong> (100% offline). Want public profiles or invite-only friend groups?
+      Configure optional free-tier Supabase or use one-click <strong>Package for GitHub</strong>.
+    </span>
+    <div class="banner-actions">
+      <button id="btn-banner-setup" class="btn btn-xs btn-ghost" type="button">Sharing Setup</button>
+      <button id="btn-banner-dismiss" class="btn btn-xs btn-ghost" type="button" aria-label="Dismiss">✕</button>
+    </div>
+  </div>
+
+  <div class="layout">
+    <!-- Left Sidebar: Skill Library Browser -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <input id="search-input" class="input" type="search" placeholder="Search skills, steps, commands..." autocomplete="off" />
+        <div id="category-filters" class="chip-row"></div>
+      </div>
+      <div id="skill-list" class="skill-list" role="listbox" aria-label="Skills"></div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- Shared Public Skill Banner (when opening ?share=<id>) -->
+      <section id="shared-view-panel" class="card hidden">
+        <div class="card-header">
+          <div>
+            <span class="badge badge-public">Public Shared Skill</span>
+            <h2 id="shared-title" class="skill-heading"></h2>
+            <p id="shared-meta" class="muted"></p>
+          </div>
+          <div class="btn-group">
+            <button id="btn-copy-shared" class="btn btn-secondary btn-sm" type="button">Copy SKILL.md</button>
+            <button id="btn-close-shared" class="btn btn-ghost btn-sm" type="button">Back to Local Library</button>
+          </div>
+        </div>
+        <pre id="shared-markdown" class="code-block"></pre>
+      </section>
+
+      <!-- Ingest & Merge Panel -->
+      <section id="ingest-panel" class="card">
+        <div class="card-header">
+          <div>
+            <h2>Ingest &amp; Merge Video</h2>
+            <p class="muted">Paste a YouTube URL or upload a local screen recording / transcript file into a canonical category.</p>
+          </div>
+          <button id="btn-close-ingest" class="btn btn-ghost btn-sm hidden" type="button">Close</button>
+        </div>
+
+        <form id="ingest-form" class="ingest-form">
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">YouTube URL or Video ID</span>
+              <input id="ingest-url" name="youtube_url" class="input" type="text" placeholder="https://www.youtube.com/watch?v=... (optional if uploading a file)" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Canonical Category <span class="req">*</span></span>
+              <input id="ingest-category" name="category" class="input" list="category-datalist" type="text" required placeholder="e.g. devops/git or backend/docker" />
+              <datalist id="category-datalist"></datalist>
+            </label>
+          </div>
+
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop or select a local video or transcript file">
+            <input id="ingest-file" type="file" multiple accept=".mp4,.webm,.mkv,.mov,.m4v,.avi,.txt,.vtt,.srt,.json,.json3,.xml" hidden />
+            <div class="dropzone-icon">⬆</div>
+            <div class="dropzone-text">
+              <strong>Drop local video or transcript file here</strong> or <span class="link-like">browse files</span>
+            </div>
+            <div class="dropzone-hint">Supports .mp4, .webm, .mkv, .mov and .txt, .vtt, .srt, .json, .json3 (optional)</div>
+            <div id="selected-files" class="selected-files"></div>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">Optional Title Override</span>
+              <input id="ingest-title" name="title" class="input" type="text" placeholder="Auto-detected from YouTube or filename" />
+            </label>
+
+            <div class="toggles-row">
+              <label class="toggle">
+                <input id="ingest-verify" type="checkbox" checked />
+                <span>Run blind sandbox verification (<code>--verify</code>)</span>
+              </label>
+              <label class="toggle">
+                <input id="ingest-keep-video" type="checkbox" />
+                <span>Keep downloaded video (<code>--keep-video</code>)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-footer">
+            <button id="btn-submit-ingest" class="btn btn-primary" type="submit">Ingest &amp; Merge Skill</button>
+            <div id="ingest-progress" class="progress-wrap hidden">
+              <div class="progress-bar"><div id="ingest-progress-fill" class="progress-fill"></div></div>
+              <span id="ingest-progress-text" class="progress-text">Starting...</span>
+            </div>
+          </div>
+          <div id="ingest-error" class="alert alert-error hidden"></div>
+          <div id="ingest-warnings" class="alert alert-warn hidden"></div>
+        </form>
+      </section>
+
+      <!-- Empty State -->
+      <section id="empty-state" class="card empty-state hidden">
+        <h3>No canonical skills yet</h3>
+        <p class="muted">Ingest a YouTube tutorial or drop a local transcript/video above to generate your first <code>SKILL.md</code>.</p>
+      </section>
+
+      <!-- Canonical Skill Viewer -->
+      <section id="skill-detail" class="hidden">
+        <div class="card detail-header">
+          <div class="detail-top">
+            <div>
+              <div class="detail-meta-row">
+                <span id="detail-category" class="badge badge-cat"></span>
+                <span id="detail-visibility-pill" class="badge"></span>
+                <span id="detail-updated" class="muted small"></span>
+              </div>
+              <h1 id="detail-name" class="skill-heading"></h1>
+              <p id="detail-description" class="muted"></p>
+            </div>
+
+            <div class="action-toolbar">
+              <button id="btn-copy-md" class="btn btn-primary btn-sm" type="button">Copy SKILL.md</button>
+              <a id="btn-download-md" class="btn btn-secondary btn-sm" href="#" download>Download .md</a>
+              <a id="btn-export-zip" class="btn btn-secondary btn-sm" href="#">Export .zip</a>
+              <a id="btn-package-gh" class="btn btn-accent btn-sm" href="#">Package for GitHub</a>
+              <button id="btn-verify-skill" class="btn btn-ghost btn-sm" type="button">Verify</button>
+            </div>
+          </div>
+
+          <!-- Visibility & Sharing Control Strip -->
+          <div class="visibility-bar">
+            <div class="vis-left">
+              <label for="visibility-select" class="small muted">Visibility:</label>
+              <select id="visibility-select" class="select">
+                <option value="private">Local / Private (default)</option>
+                <option value="public">Public Profile</option>
+                <option value="group">Invite-Only Group</option>
+              </select>
+              <select id="group-select" class="select hidden" aria-label="Select invite-only group"></select>
+              <button id="btn-save-visibility" class="btn btn-secondary btn-xs" type="button">Save Visibility</button>
+            </div>
+            <div id="share-link-wrap" class="vis-right hidden">
+              <a id="share-link-anchor" class="small link-like" href="#" target="_blank" rel="noopener">Open share link</a>
+              <button id="btn-copy-share-link" class="btn btn-ghost btn-xs" type="button">Copy Link</button>
+            </div>
+          </div>
+
+          <!-- Sources & Verification Summary Strip -->
+          <div class="stats-strip">
+            <div id="detail-sources" class="sources-list"></div>
+            <div id="detail-verif-badges" class="verif-summary-badges"></div>
+          </div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="tabs">
+          <button class="tab active" data-tab="structured" type="button">Structured Steps</button>
+          <button class="tab" data-tab="raw" type="button">Raw SKILL.md</button>
+          <button class="tab" data-tab="references" type="button">References <span id="ref-count-pill" class="count-pill">0</span></button>
+        </div>
+
+        <!-- Structured Steps View -->
+        <div id="tab-structured" class="tab-panel">
+          <div class="step-filter-bar">
+            <button class="chip active" data-step-tag="ALL" type="button">All Steps</button>
+            <button class="chip" data-step-tag="EXECUTE" type="button">[EXECUTE]</button>
+            <button class="chip" data-step-tag="HAND OFF" type="button">[HAND OFF]</button>
+            <button class="chip" data-step-tag="DECIDE" type="button">[DECIDE]</button>
+          </div>
+          <div id="steps-container" class="steps-list"></div>
+        </div>
+
+        <!-- Raw SKILL.md View -->
+        <div id="tab-raw" class="tab-panel hidden">
+          <div class="card">
+            <pre id="raw-markdown" class="code-block"></pre>
+          </div>
+        </div>
+
+        <!-- References View -->
+        <div id="tab-references" class="tab-panel hidden">
+          <div class="refs-layout">
+            <div id="refs-list" class="card refs-list"></div>
+            <div id="ref-viewer" class="card ref-viewer">
+              <p class="muted">Select a reference file to inspect its contents.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-Over Drawer: Supabase Sharing / Local Mode Setup -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="sharing-drawer" class="drawer hidden" aria-label="Sharing and Supabase Configuration">
+    <div class="drawer-header">
+      <h2>Sharing &amp; Visibility</h2>
+      <button id="btn-close-drawer" class="btn btn-ghost btn-sm" type="button">✕</button>
+    </div>
+
+    <!-- Local Mode Guidance -->
+    <div id="drawer-local-mode" class="drawer-section">
+      <div class="status-card">
+        <span class="badge badge-private">Local Mode Active</span>
+        <p class="muted small">
+          <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code> are not set. All ingestion, verification,
+          and GitHub packaging work 100% locally with zero external accounts.
+        </p>
+      </div>
+
+      <h4>Optional Free-Tier Supabase Setup</h4>
+      <ol class="setup-steps small">
+        <li>Create a free Supabase project and run <code>supabase/schema.sql</code> in the SQL Editor.</li>
+        <li>Copy <code>.env.example</code> to <code>.env</code> and set <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code>.</li>
+        <li>Restart <code>python -m v2s serve</code> to unlock sign-in, public profile links, and invite-only groups.</li>
+      </ol>
+
+      <h4>Zero-Cloud Fallback</h4>
+      <p class="muted small">
+        Click <strong>Package for GitHub</strong> on any skill (or run
+        <code>python -m v2s package &lt;category&gt; --out skill.zip</code>) to generate a ready-to-push bundle
+        compatible with Claude Code, Cursor, and Codex.
+      </p>
+    </div>
+
+    <!-- Supabase Connected Panel -->
+    <div id="drawer-supabase-mode" class="drawer-section hidden">
+      <div class="status-card">
+        <span class="badge badge-verified">Supabase Connected</span>
+        <div id="sb-url-display" class="muted small"></div>
+      </div>
+
+      <!-- Auth Form (signed out) -->
+      <form id="sb-auth-form" class="stack">
+        <h4>Sign In / Create Account</h4>
+        <input id="sb-email" class="input" type="email" required placeholder="you@example.com" />
+        <input id="sb-password" class="input" type="password" required minlength="6" placeholder="Password (min 6 chars)" />
+        <div class="btn-group">
+          <button id="btn-sb-signin" class="btn btn-primary btn-sm" type="submit">Sign In</button>
+          <button id="btn-sb-signup" class="btn btn-secondary btn-sm" type="button">Sign Up</button>
+        </div>
+        <div id="sb-auth-msg" class="small muted"></div>
+      </form>
+
+      <!-- Signed-in Account & Groups -->
+      <div id="sb-account-panel" class="stack hidden">
+        <div class="account-box">
+          <div>
+            <div class="small muted">Signed in as</div>
+            <strong id="sb-user-email"></strong>
+          </div>
+          <button id="btn-sb-signout" class="btn btn-ghost btn-xs" type="button">Sign Out</button>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="stack">
+          <h4>Invite-Only Groups</h4>
+          <form id="sb-create-group-form" class="inline-form">
+            <input id="sb-group-name" class="input" type="text" required placeholder="New group name (e.g. Friends Lab)" />
+            <button class="btn btn-primary btn-sm" type="submit">Create</button>
+          </form>
+
+          <form id="sb-join-group-form" class="inline-form">
+            <input id="sb-invite-code" class="input" type="text" required placeholder="Paste group invite code" />
+            <button class="btn btn-secondary btn-sm" type="submit">Join</button>
+          </form>
+
+          <div id="sb-groups-list" class="groups-list"></div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

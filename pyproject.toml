@@ -16,5 +16,8 @@ v2s = "v2s.cli:main"
 [tool.setuptools.packages.find]
 include = ["v2s*"]
 
+[tool.setuptools.package-data]
+v2s = ["web/*.html", "web/*.css", "web/*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
