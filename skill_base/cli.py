@@ -9,7 +9,7 @@ from pathlib import Path
 from skill_base.library import ingest_into_library
 from skill_base.mcp_server import run_mcp_server
 from skill_base.packager import package_skill_for_github
-from skill_base.server import run_server
+from skill_base.server import get_default_port, run_server
 from skill_base.skill_io import parse_skill_markdown
 from skill_base.utils import format_timestamp
 from skill_base.verifier import format_verification_report, verify_skill
@@ -103,8 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument(
         "--port",
         type=int,
-        default=8765,
-        help="Port to listen on (default: 8765)",
+        default=get_default_port(),
+        help="Port to listen on (default: $PORT or 8765)",
     )
     p_serve.add_argument(
         "--library",

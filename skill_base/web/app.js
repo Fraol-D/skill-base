@@ -1,6 +1,12 @@
 (() => {
   "use strict";
 
+  const API_BASE = (window.SKILL_BASE_API_URL || "").replace(/\/+$/, "");
+
+  function apiUrl(path) {
+    return `${API_BASE}${path}`;
+  }
+
   const state = {
     config: { mode: "local", supabase_configured: false, supabase_url: "", supabase_anon_key: "", report_reasons: [] },
     skills: [],
@@ -37,7 +43,7 @@
   }
 
   async function apiJson(url, options = {}) {
-    const resp = await fetch(url, options);
+    const resp = await fetch(apiUrl(url), options);
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const err = new Error(data.error || `Request failed (${resp.status})`);
@@ -496,10 +502,10 @@
         listEl.querySelectorAll(".ref-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         const refPath = btn.dataset.ref;
-        const url = `/api/skills/${encodeURIComponent(skill.slug)}/references/${refPath.split("/").map(encodeURIComponent).join("/")}`;
+        const url = apiUrl(`/api/skills/${encodeURIComponent(skill.slug)}/references/${refPath.split("/").map(encodeURIComponent).join("/")}`);
         const viewer = $("ref-viewer");
         if (/\.(png|jpe?g|webp|gif)$/i.test(refPath)) {
-          viewer.innerHTML = `<div class="small muted" style="margin-bottom:8px;">references/${escapeHtml(refPath)}</div><img src="${url}" alt="${escapeHtml(refPath)}" />`;
+          viewer.innerHTML = `<div class="small muted" style="margin-bottom:8px;">references/${escapeHtml(refPath)}</div><img src="${escapeHtml(url)}" alt="${escapeHtml(refPath)}" />`;
         } else {
           try {
             const resp = await fetch(url);
@@ -553,10 +559,10 @@
     $("detail-description").textContent = skill.description || "";
 
     const enc = encodeURIComponent(skill.slug);
-    $("btn-download-md").href = `/api/skills/${enc}/raw?download=1`;
+    $("btn-download-md").href = apiUrl(`/api/skills/${enc}/raw?download=1`);
     $("btn-download-md").setAttribute("download", `${skill.slug}-SKILL.md`);
-    $("btn-export-zip").href = `/api/skills/${enc}/export.zip`;
-    $("btn-package-gh").href = `/api/skills/${enc}/package.zip`;
+    $("btn-export-zip").href = apiUrl(`/api/skills/${enc}/export.zip`);
+    $("btn-package-gh").href = apiUrl(`/api/skills/${enc}/package.zip`);
 
     $("visibility-select").value = skill.visibility || "private";
     renderGroupSelect();

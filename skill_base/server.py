@@ -9,6 +9,7 @@ import email.parser
 import email.policy
 import json
 import mimetypes
+import os
 import shutil
 import tempfile
 import threading
@@ -43,6 +44,13 @@ WEB_ASSETS_DIR = Path(__file__).resolve().parent / "web"
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap for local video uploads
 _VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi"}
 _TRANSCRIPT_EXTS = {".txt", ".vtt", ".srt", ".json", ".json3", ".xml", ".md"}
+CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-Requested-With"
+
+
+def get_default_port() -> int:
+    raw = (os.environ.get("PORT") or "").strip()
+    return int(raw) if raw else 8765
 
 
 def _parse_bool(value: Any) -> bool:
@@ -96,6 +104,7 @@ class SkillBaseWebServer(ThreadingHTTPServer):
         dotenv_path: str | Path | None = None,
         supabase_url: str | None = None,
         supabase_anon_key: str | None = None,
+        cors_allowed_origins: str | None = None,
     ) -> None:
         self.library_dir = Path(library_dir)
         self.library_dir.mkdir(parents=True, exist_ok=True)
@@ -106,6 +115,7 @@ class SkillBaseWebServer(ThreadingHTTPServer):
         self.supabase_anon_key = (
             supabase_anon_key if supabase_anon_key is not None else env_cfg["SUPABASE_ANON_KEY"]
         ).strip()
+        self.cors_allowed_origins = cors_allowed_origins
         self.jobs: dict[str, dict[str, Any]] = {}
         self.jobs_lock = threading.Lock()
         super().__init__(server_address, SkillBaseRequestHandler)
@@ -145,6 +155,47 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
     # Response Helpers
     # ------------------------------------------------------------------
 
+    def _compute_cors_headers(self) -> list[tuple[str, str]]:
+        raw = (
+            self.server.cors_allowed_origins
+            if self.server.cors_allowed_origins is not None
+            else os.environ.get("CORS_ALLOWED_ORIGINS", "")
+        )
+        raw = (raw or "").strip()
+        if not raw or raw == "*":
+            return [
+                ("Access-Control-Allow-Origin", "*"),
+                ("Access-Control-Allow-Methods", CORS_ALLOW_METHODS),
+                ("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS),
+            ]
+
+        allowed = {
+            entry.strip().rstrip("/")
+            for entry in raw.split(",")
+            if entry.strip()
+        }
+        if "*" in allowed:
+            return [
+                ("Access-Control-Allow-Origin", "*"),
+                ("Access-Control-Allow-Methods", CORS_ALLOW_METHODS),
+                ("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS),
+            ]
+
+        req_origin = (self.headers.get("Origin") or "").strip()
+        if req_origin and req_origin.rstrip("/") in allowed:
+            return [
+                ("Access-Control-Allow-Origin", req_origin),
+                ("Vary", "Origin"),
+                ("Access-Control-Allow-Methods", CORS_ALLOW_METHODS),
+                ("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS),
+            ]
+
+        return [("Vary", "Origin")]
+
+    def _send_cors_headers(self) -> None:
+        for key, value in self._compute_cors_headers():
+            self.send_header(key, value)
+
     def _send_bytes(
         self,
         data: bytes,
@@ -157,6 +208,7 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         if extra_headers:
             for k, v in extra_headers.items():
                 self.send_header(k, v)
@@ -216,14 +268,27 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
     # HTTP Method Routing
     # ------------------------------------------------------------------
 
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
         try:
+            if path == "/healthz":
+                self._send_json({"status": "ok"})
+                return
             if path in ("/", "/index.html"):
                 self._serve_static("index.html")
+                return
+            if path in ("/app.css", "/app.js"):
+                self._serve_static(path.lstrip("/"))
                 return
             if path.startswith("/static/"):
                 rel = urllib.parse.unquote(path[len("/static/") :])
@@ -726,31 +791,35 @@ class SkillBaseRequestHandler(BaseHTTPRequestHandler):
 
 def create_server(
     host: str = "127.0.0.1",
-    port: int = 8765,
+    port: int | None = None,
     *,
     library_dir: str | Path = "skills",
     dotenv_path: str | Path | None = None,
     supabase_url: str | None = None,
     supabase_anon_key: str | None = None,
+    cors_allowed_origins: str | None = None,
 ) -> SkillBaseWebServer:
     """Create and bind a `SkillBaseWebServer` instance (useful for both CLI and automated tests)."""
+    resolved_port = get_default_port() if port is None else port
     return SkillBaseWebServer(
-        (host, port),
+        (host, resolved_port),
         library_dir=library_dir,
         dotenv_path=dotenv_path,
         supabase_url=supabase_url,
         supabase_anon_key=supabase_anon_key,
+        cors_allowed_origins=cors_allowed_origins,
     )
 
 
 def run_server(
     host: str = "127.0.0.1",
-    port: int = 8765,
+    port: int | None = None,
     *,
     library_dir: str | Path = "skills",
 ) -> int:
     """Run the skill-base Web UI until interrupted."""
-    server = create_server(host, port, library_dir=library_dir)
+    resolved_port = get_default_port() if port is None else port
+    server = create_server(host, resolved_port, library_dir=library_dir)
     actual_host, actual_port = server.server_address[:2]
     cfg = server.get_public_config()
     mode_label = "Supabase Sharing Enabled" if cfg["supabase_configured"] else "Local Mode (100% offline)"
